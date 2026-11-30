@@ -109,6 +109,63 @@ function formatDate(date: string | Date) {
   });
 }
 
+function formatArgentineCurrencyInput(raw: string): string {
+  if (!raw) return "";
+  const hasComma = raw.includes(",");
+  let integerPart = "";
+  let decimalPart = "";
+
+  if (hasComma) {
+    const parts = raw.split(",");
+    integerPart = parts[0].replace(/\D/g, "");
+    decimalPart = parts.slice(1).join("").replace(/\D/g, "").slice(0, 2);
+  } else {
+    integerPart = raw.replace(/\D/g, "");
+  }
+
+  // Quitar ceros a la izquierda innecesarios (ej: "05" -> "5", pero "0" se mantiene)
+  integerPart = integerPart.replace(/^0+(?=\d)/, "");
+
+  if (!integerPart && !decimalPart && !hasComma) return "";
+
+  const formattedInteger = integerPart
+    ? integerPart.replace(/\B(?=(\d{3})+(?!\d))/g, ".")
+    : "0";
+
+  if (hasComma) {
+    return decimalPart ? `${formattedInteger},${decimalPart}` : `${formattedInteger},`;
+  }
+
+  return formattedInteger;
+}
+
+function parseArgentineCurrency(value: string): number {
+  if (!value) return 0;
+  const clean = value.replace(/\./g, "").replace(/,/g, ".");
+  const num = parseFloat(clean);
+  return isNaN(num) ? 0 : num;
+}
+
+function getNextCursorPosition(
+  oldVal: string,
+  newFormattedVal: string,
+  rawCursorPos: number
+): number {
+  const rawSubstr = oldVal.slice(0, rawCursorPos);
+  const significantCharsCount = rawSubstr.replace(/[^\d,]/g, "").length;
+  if (significantCharsCount === 0) return 0;
+  let count = 0;
+  for (let i = 0; i < newFormattedVal.length; i++) {
+    if (/[\d,]/.test(newFormattedVal[i])) {
+      count++;
+    }
+    if (count === significantCharsCount) {
+      return i + 1;
+    }
+  }
+  return newFormattedVal.length;
+}
+
 type StaffPortalProps = {
   initialData: Awaited<ReturnType<typeof getMyStaffData>>;
   rates: Array<{ sector: StaffSector; tipo: ShiftType; monto: number }>;
@@ -233,7 +290,24 @@ export default function StaffPortalClient({ initialData, rates }: StaffPortalPro
     setFormMotivo("PROGRAMA EXTRA UPDR");
     setFormVenue("");
     setFormTipo(ShiftType.UPDR);
+    setFormMonto("");
     setIsModalOpen(true);
+  };
+
+  const handleMontoChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const raw = e.target.value;
+    const inputEl = e.target;
+    const currentCursor = inputEl.selectionStart ?? raw.length;
+
+    const formatted = formatArgentineCurrencyInput(raw);
+    setFormMonto(formatted);
+
+    const nextCursor = getNextCursorPosition(raw, formatted, currentCursor);
+    requestAnimationFrame(() => {
+      if (inputEl) {
+        inputEl.setSelectionRange(nextCursor, nextCursor);
+      }
+    });
   };
 
   const handleEvidenceUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -277,7 +351,7 @@ export default function StaffPortalClient({ initialData, rates }: StaffPortalPro
       setErrorMsg("Esperá a que termine de subirse la evidencia.");
       return;
     }
-    const montoNum = Number(formMonto);
+    const montoNum = parseArgentineCurrency(formMonto);
     if (!formMonto || isNaN(montoNum) || montoNum <= 0) {
       setErrorMsg("El monto a facturar debe ser mayor a $0");
       return;
@@ -913,12 +987,11 @@ export default function StaffPortalClient({ initialData, rates }: StaffPortalPro
                     $
                   </div>
                   <input
-                    type="number"
-                    min="1"
-                    step="1"
+                    type="text"
+                    inputMode="decimal"
                     placeholder="Ingresá el monto"
                     value={formMonto}
-                    onChange={(e) => setFormMonto(e.target.value)}
+                    onChange={handleMontoChange}
                     className="w-full bg-black/40 border border-white/15 rounded-xl pl-8 pr-4 py-2.5 text-white text-sm font-semibold focus:outline-none focus:border-brand-yellow placeholder:text-neutral-500"
                     required
                   />
