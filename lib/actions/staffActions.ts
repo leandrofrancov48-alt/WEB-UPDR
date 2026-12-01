@@ -568,6 +568,114 @@ export async function createStaffShift(data: {
   return shift;
 }
 
+export async function createStaffShiftsBatch(
+  items: Array<{
+    fecha: string; // YYYY-MM-DD
+    tipo: ShiftType;
+    titulo?: string;
+    canal?: string;
+    descripcion?: string;
+    monto: number;
+    comprobanteUrl?: string;
+  }>
+) {
+  const { staffMember } = await requireStaffMember();
+
+  if (!hasValidCuit(staffMember.cuitCuil)) {
+    throw new Error("Debés ingresar tu número de CUIT (11 dígitos) antes de cargar jornadas.");
+  }
+
+  if (!Array.isArray(items) || items.length === 0) {
+    throw new Error("Debés agregar al menos una jornada para registrar la solicitud.");
+  }
+
+  if (items.length > 31) {
+    throw new Error("Podés cargar hasta 31 jornadas por solicitud.");
+  }
+
+  // Validar todas las jornadas antes de crear ninguna
+  const prepared = items.map((data, idx) => {
+    const label = items.length > 1 ? ` (Jornada #${idx + 1})` : "";
+    if (!data.fecha) throw new Error(`La fecha es obligatoria${label}.`);
+    if (data.fecha < "2026-11-01") {
+      throw new Error(
+        `El sistema de registro de jornadas está habilitado a partir del 1 de Noviembre de 2026${label}.`
+      );
+    }
+    const tituloFinal = data.titulo?.trim() || MOTIVO_LABELS[data.tipo] || String(data.tipo);
+    if (typeof data.monto !== "number" || isNaN(data.monto) || data.monto <= 0) {
+      throw new Error(`El monto ingresado es inválido${label}.`);
+    }
+    if (!data.descripcion || !data.descripcion.trim()) {
+      throw new Error(
+        `El campo Tarea Realizada es obligatorio${label}. Por favor detallá la tarea realizada.`
+      );
+    }
+    if (!data.comprobanteUrl || !data.comprobanteUrl.trim()) {
+      throw new Error(
+        `La evidencia es obligatoria${label}. Por favor adjuntá una foto, captura o PDF del presupuesto aprobado por el responsable.`
+      );
+    }
+
+    const [year, month, day] = data.fecha.split("-").map(Number);
+    const fechaObj = new Date(Date.UTC(year, month - 1, day, 12, 0, 0));
+
+    return {
+      fechaObj,
+      tipo: data.tipo,
+      titulo: tituloFinal,
+      canal: data.canal?.trim() || null,
+      descripcion: data.descripcion.trim(),
+      monto: data.monto,
+      comprobanteUrl: data.comprobanteUrl.trim(),
+    };
+  });
+
+  // Calcular el próximo N° OS correlativo y asignar uno individual por cada jornada
+  const allShiftsWithOS = await prisma.staffShift.findMany({
+    where: { numeroOS: { not: null } },
+    select: { numeroOS: true },
+  });
+
+  let maxNum = 0;
+  for (const s of allShiftsWithOS) {
+    if (!s.numeroOS) continue;
+    const match = s.numeroOS.match(/\d+$/);
+    if (match) {
+      const n = parseInt(match[0], 10);
+      if (n > maxNum) maxNum = n;
+    }
+  }
+
+  const createdShifts = await prisma.$transaction(
+    prepared.map((item, idx) => {
+      const numeroOS = `OS-${String(maxNum + idx + 1).padStart(4, "0")}`;
+      return prisma.staffShift.create({
+        data: {
+          staffMemberId: staffMember.id,
+          fecha: item.fechaObj,
+          tipo: item.tipo,
+          titulo: item.titulo,
+          canal: item.canal,
+          descripcion: item.descripcion,
+          monto: item.monto,
+          numeroOS,
+          numeroFactura: null,
+          comprobanteUrl: item.comprobanteUrl,
+          status: ShiftStatus.PENDIENTE,
+        },
+      });
+    })
+  );
+
+  // Sincronizar en Google Sheets todos los meses afectados (una sola llamada por mes)
+  await syncMonthsFromDates(createdShifts.map((s) => s.fecha));
+
+  revalidatePath("/staff");
+  revalidatePath("/control-updr-admin/jornadas");
+  return createdShifts;
+}
+
 export async function deleteMyStaffShift(shiftId: string) {
   const { staffMember } = await requireStaffMember();
 

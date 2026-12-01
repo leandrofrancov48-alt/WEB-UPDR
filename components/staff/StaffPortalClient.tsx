@@ -31,7 +31,7 @@ import {
 } from "lucide-react";
 import { StaffSector, ShiftType, ShiftStatus } from "@prisma/client";
 import {
-  createStaffShift,
+  createStaffShiftsBatch,
   deleteMyStaffShift,
   getMyStaffData,
   updateMyStaffCuit,
@@ -179,26 +179,78 @@ type StaffPortalProps = {
   rates: Array<{ sector: StaffSector; tipo: ShiftType; monto: number }>;
 };
 
+type ShiftDraftItem = {
+  id: string;
+  motivo: string;
+  venue: string;
+  tipo: ShiftType;
+  fecha: string;
+  monto: string;
+  descripcion: string;
+  comprobanteUrl: string;
+  comprobanteName: string;
+  uploadingEvidence: boolean;
+};
+
+function getDefaultFecha(): string {
+  const today = new Date().toISOString().split("T")[0];
+  return today < "2026-11-01" ? "2026-11-01" : today;
+}
+
+function addDaysToIsoDate(isoDate: string, days: number): string {
+  const parts = isoDate.split("-").map(Number);
+  if (parts.length !== 3 || parts.some(isNaN)) return getDefaultFecha();
+  const d = new Date(Date.UTC(parts[0], parts[1] - 1, parts[2] + days, 12, 0, 0));
+  const next = d.toISOString().split("T")[0];
+  return next < "2026-11-01" ? "2026-11-01" : next;
+}
+
+function makeDraftId(): string {
+  return `draft_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+}
+
+function createDraftItem(base?: ShiftDraftItem): ShiftDraftItem {
+  if (base) {
+    return {
+      id: makeDraftId(),
+      motivo: base.motivo,
+      venue: base.venue,
+      tipo: base.tipo,
+      fecha: addDaysToIsoDate(base.fecha, 1),
+      monto: base.monto,
+      descripcion: base.descripcion,
+      comprobanteUrl: "",
+      comprobanteName: "",
+      uploadingEvidence: false,
+    };
+  }
+  return {
+    id: makeDraftId(),
+    motivo: "PROGRAMA EXTRA UPDR",
+    venue: "",
+    tipo: ShiftType.UPDR,
+    fecha: getDefaultFecha(),
+    monto: "",
+    descripcion: "",
+    comprobanteUrl: "",
+    comprobanteName: "",
+    uploadingEvidence: false,
+  };
+}
+
 export default function StaffPortalClient({ initialData, rates }: StaffPortalProps) {
   const [data, setData] = useState(initialData);
   const [isPending, startTransition] = useTransition();
   const [selectedMonth, setSelectedMonth] = useState(initialData.mes);
   const [selectedYear, setSelectedYear] = useState(initialData.anio);
 
-  // Modal de nueva jornada
+  // Modal de nueva solicitud (1 o múltiples jornadas)
   const [isModalOpen, setIsModalOpen] = useState(false);
-  const [formMotivo, setFormMotivo] = useState<string>("PROGRAMA EXTRA UPDR");
-  const [formVenue, setFormVenue] = useState<string>("");
-  const [formTipo, setFormTipo] = useState<ShiftType>(ShiftType.UPDR);
-  const [formFecha, setFormFecha] = useState(() => {
-    const today = new Date().toISOString().split("T")[0];
-    return today < "2026-11-01" ? "2026-11-01" : today;
-  });
-  const [formDescripcion, setFormDescripcion] = useState("");
-  const [formMonto, setFormMonto] = useState<string>("");
-  const [formComprobanteUrl, setFormComprobanteUrl] = useState<string>("");
-  const [formComprobanteName, setFormComprobanteName] = useState<string>("");
-  const [uploadingEvidence, setUploadingEvidence] = useState(false);
+  const [formItems, setFormItems] = useState<ShiftDraftItem[]>(() => [createDraftItem()]);
+  const [evidenceMode, setEvidenceMode] = useState<"SHARED" | "INDIVIDUAL">("SHARED");
+  const [sharedComprobanteUrl, setSharedComprobanteUrl] = useState<string>("");
+  const [sharedComprobanteName, setSharedComprobanteName] = useState<string>("");
+  const [uploadingSharedEvidence, setUploadingSharedEvidence] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
@@ -335,22 +387,71 @@ export default function StaffPortalClient({ initialData, rates }: StaffPortalPro
 
   const handleOpenModal = () => {
     setErrorMsg(null);
-    setFormComprobanteUrl("");
-    setFormComprobanteName("");
-    setFormMotivo("PROGRAMA EXTRA UPDR");
-    setFormVenue("");
-    setFormTipo(ShiftType.UPDR);
-    setFormMonto("");
+    setFormItems([createDraftItem()]);
+    setEvidenceMode("SHARED");
+    setSharedComprobanteUrl("");
+    setSharedComprobanteName("");
+    setUploadingSharedEvidence(false);
     setIsModalOpen(true);
   };
 
-  const handleMontoChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const updateDraftItem = (id: string, patch: Partial<ShiftDraftItem>) => {
+    setFormItems((prev) => prev.map((it) => (it.id === id ? { ...it, ...patch } : it)));
+  };
+
+  const handleAddDraftItem = () => {
+    setErrorMsg(null);
+    setFormItems((prev) => {
+      if (prev.length >= 31) return prev;
+      const last = prev[prev.length - 1];
+      return [...prev, createDraftItem(last)];
+    });
+  };
+
+  const handleRemoveDraftItem = (id: string) => {
+    setErrorMsg(null);
+    setFormItems((prev) => {
+      if (prev.length <= 1) return prev;
+      const next = prev.filter((it) => it.id !== id);
+      if (next.length === 1 && evidenceMode === "INDIVIDUAL") {
+        if (next[0].comprobanteUrl && !sharedComprobanteUrl) {
+          setSharedComprobanteUrl(next[0].comprobanteUrl);
+          setSharedComprobanteName(next[0].comprobanteName);
+        }
+        setEvidenceMode("SHARED");
+      }
+      return next;
+    });
+  };
+
+  const handleSwitchEvidenceMode = (mode: "SHARED" | "INDIVIDUAL") => {
+    setErrorMsg(null);
+    if (mode === "INDIVIDUAL" && sharedComprobanteUrl) {
+      // Conservar la evidencia ya subida en la primera jornada si aún no tenía una propia
+      setFormItems((prev) =>
+        prev.map((it, idx) =>
+          idx === 0 && !it.comprobanteUrl
+            ? { ...it, comprobanteUrl: sharedComprobanteUrl, comprobanteName: sharedComprobanteName }
+            : it
+        )
+      );
+    } else if (mode === "SHARED" && !sharedComprobanteUrl) {
+      const firstWithEvidence = formItems.find((it) => it.comprobanteUrl);
+      if (firstWithEvidence) {
+        setSharedComprobanteUrl(firstWithEvidence.comprobanteUrl);
+        setSharedComprobanteName(firstWithEvidence.comprobanteName);
+      }
+    }
+    setEvidenceMode(mode);
+  };
+
+  const handleItemMontoChange = (itemId: string, e: React.ChangeEvent<HTMLInputElement>) => {
     const raw = e.target.value;
     const inputEl = e.target;
     const currentCursor = inputEl.selectionStart ?? raw.length;
 
     const formatted = formatArgentineCurrencyInput(raw);
-    setFormMonto(formatted);
+    updateDraftItem(itemId, { monto: formatted });
 
     const nextCursor = getNextCursorPosition(raw, formatted, currentCursor);
     requestAnimationFrame(() => {
@@ -360,91 +461,166 @@ export default function StaffPortalClient({ initialData, rates }: StaffPortalPro
     });
   };
 
-  const handleEvidenceUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+  const uploadEvidenceFile = async (file: File): Promise<{ url: string; originalFilename: string }> => {
+    if (file.size > 10 * 1024 * 1024) {
+      throw new Error("El archivo de evidencia supera el máximo permitido de 10 MB.");
+    }
+    const fd = new FormData();
+    fd.append("file", file);
+    const res = await fetch("/api/staff/upload-evidencia", {
+      method: "POST",
+      body: fd,
+    });
+    const json = await res.json();
+    if (!res.ok) {
+      throw new Error(json.error || "Error al subir la evidencia");
+    }
+    return {
+      url: json.url,
+      originalFilename: json.originalFilename || file.name,
+    };
+  };
+
+  const handleSharedEvidenceUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
 
-    if (file.size > 10 * 1024 * 1024) {
-      setErrorMsg("El archivo de evidencia supera el máximo permitido de 10 MB.");
-      e.target.value = "";
-      return;
-    }
-
-    setUploadingEvidence(true);
+    setUploadingSharedEvidence(true);
     setErrorMsg(null);
     try {
-      const fd = new FormData();
-      fd.append("file", file);
-      const res = await fetch("/api/staff/upload-evidencia", {
-        method: "POST",
-        body: fd,
-      });
-      const json = await res.json();
-      if (!res.ok) {
-        throw new Error(json.error || "Error al subir la evidencia");
-      }
-      setFormComprobanteUrl(json.url);
-      setFormComprobanteName(json.originalFilename || file.name);
+      const uploaded = await uploadEvidenceFile(file);
+      setSharedComprobanteUrl(uploaded.url);
+      setSharedComprobanteName(uploaded.originalFilename);
     } catch (err: any) {
       setErrorMsg(err.message || "Error al subir el archivo de evidencia");
-      setFormComprobanteUrl("");
-      setFormComprobanteName("");
+      setSharedComprobanteUrl("");
+      setSharedComprobanteName("");
     } finally {
-      setUploadingEvidence(false);
+      setUploadingSharedEvidence(false);
       e.target.value = "";
     }
   };
 
+  const handleItemEvidenceUpload = async (itemId: string, e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+
+    updateDraftItem(itemId, { uploadingEvidence: true });
+    setErrorMsg(null);
+    try {
+      const uploaded = await uploadEvidenceFile(file);
+      updateDraftItem(itemId, {
+        comprobanteUrl: uploaded.url,
+        comprobanteName: uploaded.originalFilename,
+        uploadingEvidence: false,
+      });
+    } catch (err: any) {
+      setErrorMsg(err.message || "Error al subir el archivo de evidencia");
+      updateDraftItem(itemId, {
+        comprobanteUrl: "",
+        comprobanteName: "",
+        uploadingEvidence: false,
+      });
+    } finally {
+      e.target.value = "";
+    }
+  };
+
+  const isAnyEvidenceUploading =
+    uploadingSharedEvidence || formItems.some((it) => it.uploadingEvidence);
+
+  const totalDraftMonto = useMemo(
+    () => formItems.reduce((acc, it) => acc + parseArgentineCurrency(it.monto), 0),
+    [formItems]
+  );
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (uploadingEvidence) {
+    if (isAnyEvidenceUploading) {
       setErrorMsg("Esperá a que termine de subirse la evidencia.");
       return;
     }
-    const montoNum = parseArgentineCurrency(formMonto);
-    if (!formMonto || isNaN(montoNum) || montoNum <= 0) {
-      setErrorMsg("El monto a facturar debe ser mayor a $0");
+
+    const useSharedEvidence = formItems.length === 1 || evidenceMode === "SHARED";
+    if (useSharedEvidence && !sharedComprobanteUrl) {
+      setErrorMsg(
+        "La evidencia es obligatoria. Por favor adjuntá una foto, captura o PDF del presupuesto aprobado por el responsable."
+      );
       return;
     }
 
-    if (!formDescripcion.trim()) {
-      setErrorMsg("El campo Tarea Realizada es obligatorio. Por favor detallá la tarea realizada.");
-      return;
-    }
+    const payload: Array<{
+      fecha: string;
+      tipo: ShiftType;
+      titulo: string;
+      canal: string;
+      descripcion: string;
+      monto: number;
+      comprobanteUrl: string;
+    }> = [];
 
-    if (!formComprobanteUrl) {
-      setErrorMsg("La evidencia es obligatoria. Por favor adjuntá una foto, captura o PDF del presupuesto aprobado por el responsable.");
-      return;
-    }
+    for (let i = 0; i < formItems.length; i++) {
+      const item = formItems[i];
+      const prefix = formItems.length > 1 ? `Jornada #${i + 1}: ` : "";
 
-    const isShow = formMotivo === "SHOW EN VIVO 1PDR";
-    if (isShow && !formVenue.trim()) {
-      setErrorMsg("Por favor indicá el VENUE (lugar / evento) del show.");
-      return;
+      if (!item.fecha || item.fecha < "2026-11-01") {
+        setErrorMsg(`${prefix}La fecha debe ser a partir del 1 de Noviembre de 2026.`);
+        return;
+      }
+
+      const montoNum = parseArgentineCurrency(item.monto);
+      if (!item.monto || isNaN(montoNum) || montoNum <= 0) {
+        setErrorMsg(`${prefix}El monto a facturar debe ser mayor a $0.`);
+        return;
+      }
+
+      const isShow = item.motivo === "SHOW EN VIVO 1PDR";
+      if (isShow && !item.venue.trim()) {
+        setErrorMsg(`${prefix}Por favor indicá el VENUE (lugar / evento) del show.`);
+        return;
+      }
+
+      if (!item.descripcion.trim()) {
+        setErrorMsg(
+          `${prefix}El campo Tarea Realizada es obligatorio. Por favor detallá la tarea realizada.`
+        );
+        return;
+      }
+
+      const evidenceUrl = useSharedEvidence ? sharedComprobanteUrl : item.comprobanteUrl;
+      if (!evidenceUrl) {
+        setErrorMsg(
+          `${prefix}La evidencia es obligatoria. Adjuntá una foto, captura o PDF del presupuesto aprobado por el responsable.`
+        );
+        return;
+      }
+
+      const finalTitulo = isShow ? `SHOW EN VIVO 1PDR: ${item.venue.trim()}` : item.motivo;
+      const finalCanal = isShow ? item.venue.trim() : item.motivo;
+      const finalTipo = isShow
+        ? ShiftType.UPDR
+        : MOTIVOS_LIST.find((m) => m.id === item.motivo)?.tipo || ShiftType.UPDR;
+
+      payload.push({
+        fecha: item.fecha,
+        tipo: finalTipo,
+        titulo: finalTitulo,
+        canal: finalCanal,
+        descripcion: item.descripcion.trim(),
+        monto: montoNum,
+        comprobanteUrl: evidenceUrl,
+      });
     }
 
     setSubmitting(true);
     setErrorMsg(null);
 
-    const finalTitulo = isShow ? `SHOW EN VIVO 1PDR: ${formVenue.trim()}` : formMotivo;
-    const finalCanal = isShow ? formVenue.trim() : formMotivo;
-    const finalTipo = isShow
-      ? ShiftType.UPDR
-      : (MOTIVOS_LIST.find((m) => m.id === formMotivo)?.tipo || ShiftType.UPDR);
-
     try {
-      await createStaffShift({
-        fecha: formFecha,
-        tipo: finalTipo,
-        titulo: finalTitulo,
-        canal: finalCanal,
-        descripcion: formDescripcion,
-        monto: montoNum,
-        comprobanteUrl: formComprobanteUrl || undefined,
-      });
+      await createStaffShiftsBatch(payload);
 
-      // Cambiar al mes/año de la jornada recién creada y refrescar lista
-      const [createdYear, createdMonth] = formFecha.split("-").map(Number);
+      // Cambiar al mes/año de la última jornada creada y refrescar lista
+      const lastFecha = payload[payload.length - 1].fecha;
+      const [createdYear, createdMonth] = lastFecha.split("-").map(Number);
       const targetYear = createdYear || selectedYear;
       const targetMonth = createdMonth || selectedMonth;
       setSelectedYear(targetYear);
@@ -454,13 +630,12 @@ export default function StaffPortalClient({ initialData, rates }: StaffPortalPro
       setData(refreshed);
       setIsModalOpen(false);
       // Resetear campos
-      setFormMonto("");
-      setFormDescripcion("");
-      setFormVenue("");
-      setFormComprobanteUrl("");
-      setFormComprobanteName("");
+      setFormItems([createDraftItem()]);
+      setEvidenceMode("SHARED");
+      setSharedComprobanteUrl("");
+      setSharedComprobanteName("");
     } catch (err: any) {
-      setErrorMsg(err.message || "Error al registrar la jornada");
+      setErrorMsg(err.message || "Error al registrar la solicitud");
     } finally {
       setSubmitting(false);
     }
@@ -1038,21 +1213,26 @@ export default function StaffPortalClient({ initialData, rates }: StaffPortalPro
         </div>
       </div>
 
-      {/* MODAL DE CARGA DE JORNADA */}
+      {/* MODAL DE CARGA DE JORNADA(S) */}
       {isModalOpen && (
-        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-md flex items-center justify-center p-4">
-          <div className="bg-[#0b1329] border border-white/15 rounded-3xl p-6 sm:p-8 max-w-lg w-full max-h-[90vh] overflow-y-auto relative shadow-2xl space-y-6">
+        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-md flex items-center justify-center p-3 sm:p-4">
+          <div className="bg-[#0b1329] border border-white/15 rounded-3xl p-5 sm:p-7 max-w-2xl w-full max-h-[92vh] overflow-y-auto relative shadow-2xl space-y-5">
             <div className="flex items-center justify-between pb-4 border-b border-white/10">
               <div className="flex items-center gap-2.5">
                 <div className="p-2 rounded-xl bg-brand-yellow/10 border border-brand-yellow/30 text-brand-yellow">
                   <Plus className="w-5 h-5" />
                 </div>
                 <div>
-                  <h2 className="text-lg font-bold text-white">Cargar Jornada Extra</h2>
+                  <h2 className="text-lg font-bold text-white">
+                    {formItems.length > 1
+                      ? `Cargar Solicitud (${formItems.length} Jornadas)`
+                      : "Cargar Jornada Extra"}
+                  </h2>
                   <p className="text-xs text-neutral-400">{sectorInfo.label}</p>
                 </div>
               </div>
               <button
+                type="button"
                 onClick={() => setIsModalOpen(false)}
                 className="text-neutral-400 hover:text-white p-1 rounded-lg hover:bg-white/10 transition-colors"
               >
@@ -1072,204 +1252,421 @@ export default function StaffPortalClient({ initialData, rates }: StaffPortalPro
             </div>
 
             <form onSubmit={handleSubmit} className="space-y-4">
-              {/* Motivo (Menú Desplegable) */}
-              <div>
-                <label className="block text-xs uppercase tracking-wider font-bold text-neutral-300 mb-1.5">
-                  Motivo de la Jornada
-                </label>
-                <div className="relative">
-                  <select
-                    value={formMotivo}
-                    onChange={(e) => {
-                      const val = e.target.value;
-                      setFormMotivo(val);
-                      if (val === "SHOW EN VIVO 1PDR") {
-                        setFormTipo(ShiftType.UPDR);
-                      } else {
-                        const found = MOTIVOS_LIST.find((m) => m.id === val);
-                        if (found) setFormTipo(found.tipo);
-                      }
-                    }}
-                    className="w-full bg-black/40 border border-white/15 rounded-xl px-4 py-2.5 pr-10 text-white text-sm font-semibold focus:outline-none focus:border-brand-yellow appearance-none cursor-pointer"
-                    required
-                  >
-                    {MOTIVOS_LIST.map((m) => (
-                      <option key={m.id} value={m.id} className="bg-[#0b1329] text-white py-1">
-                        {m.label}
-                      </option>
-                    ))}
-                  </select>
-                  <div className="absolute inset-y-0 right-0 flex items-center pr-3 pointer-events-none text-neutral-400">
-                    <ChevronDown className="w-4 h-4" />
+              {/* Selector de modalidad de evidencia (aparece al cargar 2 o más jornadas) */}
+              {formItems.length > 1 && (
+                <div className="p-3.5 rounded-2xl bg-white/[0.03] border border-white/10 space-y-2.5">
+                  <div className="text-[11px] uppercase tracking-wider font-bold text-neutral-300 flex items-center gap-1.5">
+                    <Paperclip className="w-3.5 h-3.5 text-brand-yellow" />
+                    <span>¿Cómo vas a subir la evidencia para estas {formItems.length} jornadas?</span>
                   </div>
-                </div>
-              </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => handleSwitchEvidenceMode("SHARED")}
+                      className={`p-3 rounded-xl border text-left transition-all ${
+                        evidenceMode === "SHARED"
+                          ? "bg-brand-yellow/15 border-brand-yellow/60 text-white shadow-sm"
+                          : "bg-black/30 border-white/10 text-neutral-400 hover:border-white/25 hover:text-neutral-200"
+                      }`}
+                    >
+                      <div className="flex items-center gap-2 text-xs font-bold">
+                        <span
+                          className={`w-3.5 h-3.5 rounded-full border-2 flex items-center justify-center shrink-0 ${
+                            evidenceMode === "SHARED" ? "border-brand-yellow" : "border-neutral-500"
+                          }`}
+                        >
+                          {evidenceMode === "SHARED" && (
+                            <span className="w-1.5 h-1.5 rounded-full bg-brand-yellow" />
+                          )}
+                        </span>
+                        <span>Misma evidencia para todas</span>
+                      </div>
+                      <p className="text-[10px] text-neutral-400 mt-1 pl-5 leading-snug">
+                        Subís 1 sola captura o presupuesto que cubre todas las fechas.
+                      </p>
+                    </button>
 
-              {/* Campo VENUE para SHOW EN VIVO 1PDR */}
-              {formMotivo === "SHOW EN VIVO 1PDR" && (
-                <div className="p-4 rounded-2xl bg-brand-yellow/10 border border-brand-yellow/40 space-y-2 animate-in fade-in duration-200">
-                  <div className="flex items-center justify-between">
-                    <label className="block text-xs uppercase tracking-wider font-bold text-brand-yellow flex items-center gap-1.5">
-                      <span>📍</span>
-                      <span>VENUE</span>
-                    </label>
-                    <span className="text-[10px] font-mono font-bold text-brand-yellow bg-brand-yellow/15 border border-brand-yellow/30 px-2 py-0.5 rounded-full uppercase tracking-wider">
-                      Obligatorio
-                    </span>
+                    <button
+                      type="button"
+                      onClick={() => handleSwitchEvidenceMode("INDIVIDUAL")}
+                      className={`p-3 rounded-xl border text-left transition-all ${
+                        evidenceMode === "INDIVIDUAL"
+                          ? "bg-brand-yellow/15 border-brand-yellow/60 text-white shadow-sm"
+                          : "bg-black/30 border-white/10 text-neutral-400 hover:border-white/25 hover:text-neutral-200"
+                      }`}
+                    >
+                      <div className="flex items-center gap-2 text-xs font-bold">
+                        <span
+                          className={`w-3.5 h-3.5 rounded-full border-2 flex items-center justify-center shrink-0 ${
+                            evidenceMode === "INDIVIDUAL" ? "border-brand-yellow" : "border-neutral-500"
+                          }`}
+                        >
+                          {evidenceMode === "INDIVIDUAL" && (
+                            <span className="w-1.5 h-1.5 rounded-full bg-brand-yellow" />
+                          )}
+                        </span>
+                        <span>Evidencia distinta por jornada</span>
+                      </div>
+                      <p className="text-[10px] text-neutral-400 mt-1 pl-5 leading-snug">
+                        Adjuntás un archivo diferente dentro de cada jornada.
+                      </p>
+                    </button>
                   </div>
-                  <input
-                    type="text"
-                    placeholder="Escribí dónde fue el show (ej: Movistar Arena, Jesús María, etc.)"
-                    value={formVenue}
-                    onChange={(e) => setFormVenue(e.target.value)}
-                    className="w-full bg-black/60 border border-brand-yellow/60 rounded-xl px-4 py-2.5 text-white text-sm font-semibold focus:outline-none focus:border-brand-yellow placeholder:text-neutral-400"
-                    required
-                  />
-                  <p className="text-[11px] text-neutral-300">
-                    Indicá el recinto, estadio, festival o localidad donde se realizó la prestación.
-                  </p>
                 </div>
               )}
 
-              {/* Fecha */}
-              <div>
-                <label className="block text-xs uppercase tracking-wider font-bold text-neutral-300 mb-1.5">
-                  Fecha de prestación
-                </label>
-                <input
-                  type="date"
-                  value={formFecha}
-                  min="2026-11-01"
-                  onChange={(e) => setFormFecha(e.target.value)}
-                  className="w-full bg-black/40 border border-white/15 rounded-xl px-4 py-2.5 text-white text-sm focus:outline-none focus:border-brand-yellow"
-                  required
-                />
-                <p className="text-[11px] text-neutral-400 mt-1">
-                  Habilitado para registrar a partir del 1 de Noviembre de 2026.
-                </p>
-              </div>
-
-              {/* Monto a Facturar */}
-              <div>
-                <label className="block text-xs uppercase tracking-wider font-bold text-neutral-300 mb-1.5">
-                  Monto a Facturar ($)
-                </label>
-                <div className="relative">
-                  <div className="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none text-neutral-400 font-bold">
-                    $
-                  </div>
-                  <input
-                    type="text"
-                    inputMode="decimal"
-                    placeholder="Ingresá el monto"
-                    value={formMonto}
-                    onChange={handleMontoChange}
-                    className="w-full bg-black/40 border border-white/15 rounded-xl pl-8 pr-4 py-2.5 text-white text-sm font-semibold focus:outline-none focus:border-brand-yellow placeholder:text-neutral-500"
-                    required
-                  />
-                </div>
-              </div>
-
-              {/* Tarea Realizada */}
-              <div>
-                <div className="flex items-center justify-between mb-1.5">
-                  <label className="block text-xs uppercase tracking-wider font-bold text-neutral-300">
-                    Tarea Realizada
-                  </label>
-                  <span className="text-[10px] font-mono font-bold text-amber-400 bg-amber-500/10 border border-amber-500/30 px-2 py-0.5 rounded-full uppercase tracking-wider">
-                    Obligatorio
-                  </span>
-                </div>
-                <textarea
-                  rows={2}
-                  placeholder="Describí la tarea realizada, horario especial, etc."
-                  value={formDescripcion}
-                  onChange={(e) => setFormDescripcion(e.target.value)}
-                  className="w-full bg-black/40 border border-white/15 rounded-xl px-4 py-2 text-white text-xs focus:outline-none focus:border-brand-yellow placeholder:text-neutral-500"
-                  required
-                />
-              </div>
-
-              {/* Evidencia / Presupuesto o Captura de Aprobación */}
-              <div>
-                <div className="flex items-center justify-between mb-1.5">
-                  <label className="block text-xs uppercase tracking-wider font-bold text-neutral-300">
-                    Evidencia / Presupuesto o Captura de Aprobación
-                  </label>
-                  <span className="text-[10px] font-mono font-bold text-amber-400 bg-amber-500/10 border border-amber-500/30 px-2 py-0.5 rounded-full uppercase tracking-wider">
-                    Obligatorio
-                  </span>
-                </div>
-                <p className="text-[11px] text-neutral-400 mb-2 leading-relaxed">
-                  Adjuntá una foto, PDF o captura de WhatsApp donde se vea el presupuesto aprobado por un responsable. El monto ingresado arriba debe coincidir con el de la evidencia.
-                </p>
-
-                {!formComprobanteUrl ? (
-                  <label
-                    className={`flex flex-col items-center justify-center gap-2 p-4 rounded-xl border border-dashed transition-all cursor-pointer ${
-                      uploadingEvidence
-                        ? "border-brand-yellow/50 bg-brand-yellow/5 cursor-wait"
-                        : "border-amber-500/40 bg-amber-500/5 hover:border-brand-yellow/60 hover:bg-white/5"
-                    }`}
+              {/* Lista de jornadas en la solicitud */}
+              <div className="space-y-4">
+                {formItems.map((item, idx) => (
+                  <div
+                    key={item.id}
+                    className={
+                      formItems.length > 1
+                        ? "p-4 rounded-2xl bg-black/35 border border-white/10 space-y-3.5 relative"
+                        : "space-y-4"
+                    }
                   >
-                    <input
-                      type="file"
-                      accept="image/*,.pdf,.doc,.docx,.xls,.xlsx"
-                      onChange={handleEvidenceUpload}
-                      disabled={uploadingEvidence}
-                      className="hidden"
-                    />
-                    {uploadingEvidence ? (
-                      <>
-                        <Loader2 className="w-5 h-5 text-brand-yellow animate-spin" />
-                        <span className="text-xs font-semibold text-brand-yellow">
-                          Subiendo archivo...
+                    {formItems.length > 1 && (
+                      <div className="flex items-center justify-between pb-2 border-b border-white/10">
+                        <span className="inline-flex items-center gap-2 text-xs font-black text-brand-yellow uppercase tracking-wider">
+                          <span className="w-5 h-5 rounded-full bg-brand-yellow/15 border border-brand-yellow/40 flex items-center justify-center text-[10px] font-mono">
+                            {idx + 1}
+                          </span>
+                          <span>Jornada #{idx + 1}</span>
                         </span>
-                      </>
-                    ) : (
-                      <>
-                        <Upload className="w-5 h-5 text-neutral-300" />
-                        <span className="text-xs font-semibold text-white">
-                          Tocá para adjuntar foto, PDF o archivo
-                        </span>
-                        <span className="text-[10px] text-neutral-500">
-                          JPG, PNG, WEBP, PDF o documentos (máx. 10 MB)
-                        </span>
-                      </>
-                    )}
-                  </label>
-                ) : (
-                  <div className="p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/30 flex items-center justify-between gap-3">
-                    <div className="flex items-center gap-2.5 min-w-0">
-                      <Paperclip className="w-4 h-4 text-emerald-400 shrink-0" />
-                      <div className="min-w-0">
-                        <div className="text-xs font-bold text-emerald-300 truncate">
-                          {formComprobanteName || "Archivo adjunto"}
-                        </div>
-                        <a
-                          href={formComprobanteUrl}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="text-[11px] text-cyan-300 hover:underline inline-flex items-center gap-1"
+                        <button
+                          type="button"
+                          onClick={() => handleRemoveDraftItem(item.id)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-red-500/10 hover:bg-red-500/20 text-red-400 border border-red-500/25 text-[11px] font-bold transition-colors"
+                          title="Quitar esta jornada"
                         >
-                          <span>Ver archivo subido</span>
-                          <ExternalLink className="w-3 h-3" />
-                        </a>
+                          <Trash2 className="w-3 h-3" />
+                          <span>Quitar</span>
+                        </button>
+                      </div>
+                    )}
+
+                    {/* Motivo (Menú Desplegable) */}
+                    <div>
+                      <label className="block text-xs uppercase tracking-wider font-bold text-neutral-300 mb-1.5">
+                        Motivo de la Jornada
+                      </label>
+                      <div className="relative">
+                        <select
+                          value={item.motivo}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            const nextTipo =
+                              val === "SHOW EN VIVO 1PDR"
+                                ? ShiftType.UPDR
+                                : MOTIVOS_LIST.find((m) => m.id === val)?.tipo || ShiftType.UPDR;
+                            updateDraftItem(item.id, { motivo: val, tipo: nextTipo });
+                          }}
+                          className="w-full bg-black/40 border border-white/15 rounded-xl px-4 py-2.5 pr-10 text-white text-sm font-semibold focus:outline-none focus:border-brand-yellow appearance-none cursor-pointer"
+                          required
+                        >
+                          {MOTIVOS_LIST.map((m) => (
+                            <option key={m.id} value={m.id} className="bg-[#0b1329] text-white py-1">
+                              {m.label}
+                            </option>
+                          ))}
+                        </select>
+                        <div className="absolute inset-y-0 right-0 flex items-center pr-3 pointer-events-none text-neutral-400">
+                          <ChevronDown className="w-4 h-4" />
+                        </div>
                       </div>
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setFormComprobanteUrl("");
-                        setFormComprobanteName("");
-                      }}
-                      className="px-2.5 py-1 rounded-lg bg-red-500/15 hover:bg-red-500/25 text-red-300 text-[11px] font-bold shrink-0"
-                    >
-                      Quitar
-                    </button>
+
+                    {/* Campo VENUE para SHOW EN VIVO 1PDR */}
+                    {item.motivo === "SHOW EN VIVO 1PDR" && (
+                      <div className="p-3.5 rounded-2xl bg-brand-yellow/10 border border-brand-yellow/40 space-y-2 animate-in fade-in duration-200">
+                        <div className="flex items-center justify-between">
+                          <label className="block text-xs uppercase tracking-wider font-bold text-brand-yellow flex items-center gap-1.5">
+                            <span>📍</span>
+                            <span>VENUE</span>
+                          </label>
+                          <span className="text-[10px] font-mono font-bold text-brand-yellow bg-brand-yellow/15 border border-brand-yellow/30 px-2 py-0.5 rounded-full uppercase tracking-wider">
+                            Obligatorio
+                          </span>
+                        </div>
+                        <input
+                          type="text"
+                          placeholder="Escribí dónde fue el show (ej: Movistar Arena, Jesús María, etc.)"
+                          value={item.venue}
+                          onChange={(e) => updateDraftItem(item.id, { venue: e.target.value })}
+                          className="w-full bg-black/60 border border-brand-yellow/60 rounded-xl px-4 py-2.5 text-white text-sm font-semibold focus:outline-none focus:border-brand-yellow placeholder:text-neutral-400"
+                          required
+                        />
+                        <p className="text-[11px] text-neutral-300">
+                          Indicá el recinto, estadio, festival o localidad donde se realizó la prestación.
+                        </p>
+                      </div>
+                    )}
+
+                    {/* Fecha y Monto en 2 columnas en desktop */}
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div>
+                        <label className="block text-xs uppercase tracking-wider font-bold text-neutral-300 mb-1.5">
+                          Fecha de prestación
+                        </label>
+                        <input
+                          type="date"
+                          value={item.fecha}
+                          min="2026-11-01"
+                          onChange={(e) => updateDraftItem(item.id, { fecha: e.target.value })}
+                          className="w-full bg-black/40 border border-white/15 rounded-xl px-4 py-2.5 text-white text-sm focus:outline-none focus:border-brand-yellow"
+                          required
+                        />
+                      </div>
+
+                      <div>
+                        <label className="block text-xs uppercase tracking-wider font-bold text-neutral-300 mb-1.5">
+                          Monto a Facturar ($)
+                        </label>
+                        <div className="relative">
+                          <div className="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none text-neutral-400 font-bold">
+                            $
+                          </div>
+                          <input
+                            type="text"
+                            inputMode="decimal"
+                            placeholder="Ingresá el monto"
+                            value={item.monto}
+                            onChange={(e) => handleItemMontoChange(item.id, e)}
+                            className="w-full bg-black/40 border border-white/15 rounded-xl pl-8 pr-4 py-2.5 text-white text-sm font-semibold focus:outline-none focus:border-brand-yellow placeholder:text-neutral-500"
+                            required
+                          />
+                        </div>
+                      </div>
+                    </div>
+                    {idx === 0 && formItems.length === 1 && (
+                      <p className="text-[11px] text-neutral-400 -mt-2">
+                        Habilitado para registrar a partir del 1 de Noviembre de 2026.
+                      </p>
+                    )}
+
+                    {/* Tarea Realizada */}
+                    <div>
+                      <div className="flex items-center justify-between mb-1.5">
+                        <label className="block text-xs uppercase tracking-wider font-bold text-neutral-300">
+                          Tarea Realizada
+                        </label>
+                        <span className="text-[10px] font-mono font-bold text-amber-400 bg-amber-500/10 border border-amber-500/30 px-2 py-0.5 rounded-full uppercase tracking-wider">
+                          Obligatorio
+                        </span>
+                      </div>
+                      <textarea
+                        rows={2}
+                        placeholder="Describí la tarea realizada, horario especial, etc."
+                        value={item.descripcion}
+                        onChange={(e) => updateDraftItem(item.id, { descripcion: e.target.value })}
+                        className="w-full bg-black/40 border border-white/15 rounded-xl px-4 py-2 text-white text-xs focus:outline-none focus:border-brand-yellow placeholder:text-neutral-500"
+                        required
+                      />
+                    </div>
+
+                    {/* Evidencia individual (solo cuando hay 2+ jornadas y eligió evidencia diferente por jornada) */}
+                    {formItems.length > 1 && evidenceMode === "INDIVIDUAL" && (
+                      <div>
+                        <div className="flex items-center justify-between mb-1.5">
+                          <label className="block text-xs uppercase tracking-wider font-bold text-neutral-300">
+                            Evidencia · Jornada #{idx + 1}
+                          </label>
+                          <span className="text-[10px] font-mono font-bold text-amber-400 bg-amber-500/10 border border-amber-500/30 px-2 py-0.5 rounded-full uppercase tracking-wider">
+                            Obligatorio
+                          </span>
+                        </div>
+
+                        {!item.comprobanteUrl ? (
+                          <label
+                            className={`flex flex-col items-center justify-center gap-1.5 p-3 rounded-xl border border-dashed transition-all cursor-pointer ${
+                              item.uploadingEvidence
+                                ? "border-brand-yellow/50 bg-brand-yellow/5 cursor-wait"
+                                : "border-amber-500/40 bg-amber-500/5 hover:border-brand-yellow/60 hover:bg-white/5"
+                            }`}
+                          >
+                            <input
+                              type="file"
+                              accept="image/*,.pdf,.doc,.docx,.xls,.xlsx"
+                              onChange={(e) => handleItemEvidenceUpload(item.id, e)}
+                              disabled={item.uploadingEvidence}
+                              className="hidden"
+                            />
+                            {item.uploadingEvidence ? (
+                              <>
+                                <Loader2 className="w-4 h-4 text-brand-yellow animate-spin" />
+                                <span className="text-xs font-semibold text-brand-yellow">
+                                  Subiendo archivo...
+                                </span>
+                              </>
+                            ) : (
+                              <>
+                                <Upload className="w-4 h-4 text-neutral-300" />
+                                <span className="text-xs font-semibold text-white">
+                                  Adjuntar evidencia para Jornada #{idx + 1}
+                                </span>
+                                <span className="text-[10px] text-neutral-500">
+                                  JPG, PNG, WEBP, PDF o documentos (máx. 10 MB)
+                                </span>
+                              </>
+                            )}
+                          </label>
+                        ) : (
+                          <div className="p-2.5 rounded-xl bg-emerald-500/10 border border-emerald-500/30 flex items-center justify-between gap-3">
+                            <div className="flex items-center gap-2 min-w-0">
+                              <Paperclip className="w-4 h-4 text-emerald-400 shrink-0" />
+                              <div className="min-w-0">
+                                <div className="text-xs font-bold text-emerald-300 truncate">
+                                  {item.comprobanteName || "Archivo adjunto"}
+                                </div>
+                                <a
+                                  href={item.comprobanteUrl}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="text-[11px] text-cyan-300 hover:underline inline-flex items-center gap-1"
+                                >
+                                  <span>Ver archivo subido</span>
+                                  <ExternalLink className="w-3 h-3" />
+                                </a>
+                              </div>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                updateDraftItem(item.id, { comprobanteUrl: "", comprobanteName: "" })
+                              }
+                              className="px-2.5 py-1 rounded-lg bg-red-500/15 hover:bg-red-500/25 text-red-300 text-[11px] font-bold shrink-0"
+                            >
+                              Quitar
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    )}
                   </div>
-                )}
+                ))}
               </div>
+
+              {/* Botón para agregar otra jornada en la misma solicitud */}
+              {formItems.length < 31 && (
+                <button
+                  type="button"
+                  onClick={handleAddDraftItem}
+                  className="w-full py-2.5 px-4 rounded-xl border border-dashed border-brand-yellow/45 bg-brand-yellow/5 hover:bg-brand-yellow/15 text-brand-yellow text-xs font-bold flex items-center justify-center gap-2 transition-all active:scale-[0.99]"
+                >
+                  <Plus className="w-4 h-4" />
+                  <span>Agregar otra jornada a esta solicitud</span>
+                </button>
+              )}
+
+              {/* Evidencia compartida (cuando hay 1 jornada o cuando eligió misma evidencia para todas) */}
+              {(formItems.length === 1 || evidenceMode === "SHARED") && (
+                <div>
+                  <div className="flex items-center justify-between mb-1.5">
+                    <label className="block text-xs uppercase tracking-wider font-bold text-neutral-300">
+                      {formItems.length > 1
+                        ? `Evidencia Compartida (${formItems.length} jornadas)`
+                        : "Evidencia / Presupuesto o Captura de Aprobación"}
+                    </label>
+                    <span className="text-[10px] font-mono font-bold text-amber-400 bg-amber-500/10 border border-amber-500/30 px-2 py-0.5 rounded-full uppercase tracking-wider">
+                      Obligatorio
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-neutral-400 mb-2 leading-relaxed">
+                    {formItems.length > 1
+                      ? `Adjuntá una foto, PDF o captura de WhatsApp donde se vea el presupuesto aprobado por un responsable. Esta misma evidencia se vinculará a las ${formItems.length} jornadas.`
+                      : "Adjuntá una foto, PDF o captura de WhatsApp donde se vea el presupuesto aprobado por un responsable. El monto ingresado arriba debe coincidir con el de la evidencia."}
+                  </p>
+
+                  {!sharedComprobanteUrl ? (
+                    <label
+                      className={`flex flex-col items-center justify-center gap-2 p-4 rounded-xl border border-dashed transition-all cursor-pointer ${
+                        uploadingSharedEvidence
+                          ? "border-brand-yellow/50 bg-brand-yellow/5 cursor-wait"
+                          : "border-amber-500/40 bg-amber-500/5 hover:border-brand-yellow/60 hover:bg-white/5"
+                      }`}
+                    >
+                      <input
+                        type="file"
+                        accept="image/*,.pdf,.doc,.docx,.xls,.xlsx"
+                        onChange={handleSharedEvidenceUpload}
+                        disabled={uploadingSharedEvidence}
+                        className="hidden"
+                      />
+                      {uploadingSharedEvidence ? (
+                        <>
+                          <Loader2 className="w-5 h-5 text-brand-yellow animate-spin" />
+                          <span className="text-xs font-semibold text-brand-yellow">
+                            Subiendo archivo...
+                          </span>
+                        </>
+                      ) : (
+                        <>
+                          <Upload className="w-5 h-5 text-neutral-300" />
+                          <span className="text-xs font-semibold text-white">
+                            Tocá para adjuntar foto, PDF o archivo
+                          </span>
+                          <span className="text-[10px] text-neutral-500">
+                            JPG, PNG, WEBP, PDF o documentos (máx. 10 MB)
+                          </span>
+                        </>
+                      )}
+                    </label>
+                  ) : (
+                    <div className="p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/30 flex items-center justify-between gap-3">
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <Paperclip className="w-4 h-4 text-emerald-400 shrink-0" />
+                        <div className="min-w-0">
+                          <div className="text-xs font-bold text-emerald-300 truncate">
+                            {sharedComprobanteName || "Archivo adjunto"}
+                          </div>
+                          <a
+                            href={sharedComprobanteUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="text-[11px] text-cyan-300 hover:underline inline-flex items-center gap-1"
+                          >
+                            <span>Ver archivo subido</span>
+                            <ExternalLink className="w-3 h-3" />
+                          </a>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSharedComprobanteUrl("");
+                          setSharedComprobanteName("");
+                        }}
+                        className="px-2.5 py-1 rounded-lg bg-red-500/15 hover:bg-red-500/25 text-red-300 text-[11px] font-bold shrink-0"
+                      >
+                        Quitar
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Resumen total cuando hay 2 o más jornadas */}
+              {formItems.length > 1 && (
+                <div className="p-3.5 rounded-2xl bg-emerald-500/10 border border-emerald-500/30 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                  <div>
+                    <div className="text-xs font-bold text-emerald-300">
+                      Resumen: {formItems.length} jornadas en esta solicitud
+                    </div>
+                    <div className="text-[11px] text-neutral-400">
+                      Cada jornada se registrará con su fecha por separado para revisión y planilla.
+                    </div>
+                  </div>
+                  <div className="text-right">
+                    <div className="text-[10px] uppercase tracking-wider text-neutral-400 font-bold">
+                      Total Estimado
+                    </div>
+                    <div className="text-lg font-black text-white font-mono">
+                      {formatCurrency(totalDraftMonto)}
+                    </div>
+                  </div>
+                </div>
+              )}
 
               {errorMsg && (
                 <div className="p-3 rounded-xl bg-red-500/10 border border-red-500/30 text-xs text-red-300 flex items-center gap-2">
@@ -1288,10 +1685,16 @@ export default function StaffPortalClient({ initialData, rates }: StaffPortalPro
                 </button>
                 <button
                   type="submit"
-                  disabled={submitting || uploadingEvidence}
+                  disabled={submitting || isAnyEvidenceUploading}
                   className="px-6 py-2.5 rounded-xl bg-gradient-to-r from-brand-yellow to-yellow-500 text-black font-bold text-sm transition-all hover:scale-[1.02] active:scale-95 disabled:opacity-50"
                 >
-                  {submitting ? "Cargando..." : uploadingEvidence ? "Subiendo evidencia..." : "Confirmar y Enviar"}
+                  {submitting
+                    ? "Cargando..."
+                    : isAnyEvidenceUploading
+                    ? "Subiendo evidencia..."
+                    : formItems.length > 1
+                    ? `Confirmar y Enviar (${formItems.length} jornadas)`
+                    : "Confirmar y Enviar"}
                 </button>
               </div>
             </form>
