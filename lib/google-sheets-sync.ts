@@ -90,7 +90,7 @@ export async function syncMonthShiftsToGoogleSheets(mes: number, anio: number): 
       "Email",
       "Sector",
       "Motivo",
-      "Detalle / Obs",
+      "Tarea Realizada",
       "Monto ($)",
       "Estado",
       "CBU / Alias",

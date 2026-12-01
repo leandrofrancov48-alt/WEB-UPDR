@@ -924,7 +924,7 @@ export default function AdminJornadasClient({
         "Email": s.staffMember.email,
         "Sector": SECTORS.find((sec) => sec.value === s.staffMember.sector)?.label || s.staffMember.sector,
         "Motivo": s.titulo || TIPO_LABELS[s.tipo] || s.tipo,
-        "Detalle / Obs": s.descripcion || "-",
+        "Tarea Realizada": s.descripcion || "-",
         "Monto ($)": s.monto,
         "Estado": s.status as string,
         "CBU / Alias": s.staffMember.cbuAlias || "-",
@@ -954,7 +954,7 @@ export default function AdminJornadasClient({
         "Email": "-",
         "Sector": "-",
         "Motivo": "-",
-        "Detalle / Obs": "-",
+        "Tarea Realizada": "-",
         "Monto ($)": totalMontoDetalle,
         "Estado": "-",
         "CBU / Alias": "-",
@@ -980,7 +980,7 @@ export default function AdminJornadasClient({
         { wch: 24 }, // Email
         { wch: 18 }, // Sector
         { wch: 18 }, // Motivo
-        { wch: 24 }, // Detalle / Obs
+        { wch: 24 }, // Tarea Realizada
         { wch: 14 }, // Monto ($)
         { wch: 14 }, // Estado
         { wch: 24 }, // CBU / Alias
@@ -1700,7 +1700,7 @@ export default function AdminJornadasClient({
                               <div className="bg-black/30 border border-white/10 rounded-xl p-3.5 space-y-2">
                                 {shift.descripcion && (
                                   <div className="text-xs text-neutral-300">
-                                    <span className="text-neutral-500 font-semibold mr-1">Observaciones / Tareas:</span>
+                                    <span className="text-neutral-500 font-semibold mr-1">Tarea Realizada:</span>
                                     {shift.descripcion}
                                   </div>
                                 )}
@@ -2084,7 +2084,7 @@ export default function AdminJornadasClient({
                                   <tr>
                                     <th className="p-2.5">Fecha</th>
                                     <th className="p-2.5">Motivo</th>
-                                    <th className="p-2.5">Observaciones</th>
+                                    <th className="p-2.5">Tarea Realizada</th>
                                     <th className="p-2.5">N° OS</th>
                                     <th className="p-2.5 text-right">Monto</th>
                                     <th className="p-2.5 text-center">Estado</th>
@@ -3622,7 +3622,7 @@ export default function AdminJornadasClient({
             {previewEvidence.descripcion && (
               <div className="bg-black/30 border-b border-white/10 px-5 py-2.5 text-xs text-neutral-300 flex items-start gap-2">
                 <span className="text-neutral-500 font-bold uppercase text-[10px] tracking-wider shrink-0 mt-0.5">
-                  Observaciones:
+                  Tarea Realizada:
                 </span>
                 <span className="leading-relaxed">{previewEvidence.descripcion}</span>
               </div>
