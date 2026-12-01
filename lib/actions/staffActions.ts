@@ -895,9 +895,65 @@ export async function batchReviewStaffShifts(
   return res;
 }
 
-export async function syncAdminGoogleSheets(mes: number, anio: number) {
+export async function syncAdminGoogleSheets(mes: number | "TODOS", anio: number): Promise<{
+  synced: boolean;
+  reason?: string;
+  count?: number;
+  syncedMonths?: number[];
+}> {
   await requireStaffAdmin();
-  return syncMonthShiftsToGoogleSheets(mes, anio);
+
+  if (mes !== "TODOS") {
+    const res = await syncMonthShiftsToGoogleSheets(mes, anio);
+    return { ...res, syncedMonths: res.synced ? [mes] : [] };
+  }
+
+  // Cuando está seleccionado todo el período del año, sincronizar todos los meses con jornadas de ese año
+  const startMonth = anio <= 2026 ? 10 : 0; // Noviembre (index 10) para 2026
+  const startDate = new Date(Date.UTC(anio, startMonth, 1, 0, 0, 0, 0));
+  const endDate = new Date(Date.UTC(anio, 11, 31, 23, 59, 59, 999));
+
+  const shifts = await prisma.staffShift.findMany({
+    where: { fecha: { gte: startDate, lte: endDate } },
+    select: { fecha: true },
+  });
+
+  const monthSet = new Set<number>();
+  for (const s of shifts) {
+    monthSet.add(s.fecha.getUTCMonth() + 1);
+  }
+
+  // Incluir el mes actual si corresponde al mismo año (y >= noviembre si es 2026)
+  const now = new Date();
+  const arParts = new Intl.DateTimeFormat("en-US", {
+    timeZone: "America/Argentina/Buenos_Aires",
+    year: "numeric",
+    month: "numeric",
+  }).formatToParts(now);
+  const arYear = Number(arParts.find((p) => p.type === "year")?.value || now.getFullYear());
+  const arMonth = Number(arParts.find((p) => p.type === "month")?.value || now.getMonth() + 1);
+  if (anio === arYear && (anio > 2026 || arMonth >= 11)) {
+    monthSet.add(arMonth);
+  }
+
+  if (monthSet.size === 0) {
+    monthSet.add(anio <= 2026 ? 11 : 1);
+  }
+
+  const monthsToSync = Array.from(monthSet).sort((a, b) => a - b);
+  let totalCount = 0;
+  const syncedMonths: number[] = [];
+
+  for (const m of monthsToSync) {
+    const res = await syncMonthShiftsToGoogleSheets(m, anio);
+    if (!res.synced) {
+      return { synced: false, reason: res.reason, count: totalCount, syncedMonths };
+    }
+    totalCount += res.count ?? 0;
+    syncedMonths.push(m);
+  }
+
+  return { synced: true, count: totalCount, syncedMonths };
 }
 
 // ==========================================
