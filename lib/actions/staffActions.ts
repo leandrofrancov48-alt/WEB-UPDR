@@ -5,6 +5,7 @@ import { requireStaffMember, requireStaffAdmin, getStaffContext } from "@/lib/st
 import { StaffSector, StaffRole, ShiftType, ShiftStatus } from "@prisma/client";
 import { revalidatePath } from "next/cache";
 import { syncMonthsFromDates, syncMonthShiftsToGoogleSheets } from "@/lib/google-sheets-sync";
+import { hasValidCuit, normalizeCuitDigits } from "@/lib/cuit";
 
 // --- TARIFAS BASE POR DEFECTO (si no existen aún en DB) ---
 const DEFAULT_RATES: Array<{ sector: StaffSector; tipo: ShiftType; monto: number }> = [
@@ -189,7 +190,7 @@ export async function createStaffMember(data: {
       email: cleanEmail,
       sector: data.sector,
       rol: data.rol || StaffRole.STAFF,
-      cuitCuil: data.cuitCuil?.trim() || existingUser?.dni || null,
+      cuitCuil: data.cuitCuil?.trim() ? normalizeCuitDigits(data.cuitCuil) || data.cuitCuil.trim() : null,
       cbuAlias: data.cbuAlias?.trim() || null,
       telefono: data.telefono?.trim() || existingUser?.celular || null,
       userId: existingUser ? existingUser.id : null,
@@ -307,7 +308,7 @@ export async function addStaffMemberByEmail(data: {
   const nombre = data.nombre?.trim() || existingUser?.nombre?.trim() || cleanEmail.split("@")[0];
   const apellido = data.apellido?.trim() || existingUser?.apellido?.trim() || "Staff";
   const telefono = data.telefono?.trim() || existingUser?.celular || null;
-  const cuitCuil = data.cuitCuil?.trim() || existingUser?.dni || null;
+  const cuitCuil = data.cuitCuil?.trim() ? normalizeCuitDigits(data.cuitCuil) || data.cuitCuil.trim() : null;
 
   const member = await prisma.staffMember.create({
     data: {
@@ -446,6 +447,46 @@ const MOTIVO_LABELS: Record<ShiftType, string> = {
   [ShiftType.UPDF]: "UPDF",
 };
 
+export async function updateMyStaffCuit(cuitRaw: string) {
+  const { staffMember } = await requireStaffMember();
+
+  const digits = normalizeCuitDigits(cuitRaw);
+  if (digits.length === 7 || digits.length === 8) {
+    throw new Error(
+      "Ingresaste un DNI. Por favor ingresá tu CUIT completo de 11 dígitos (ej: 20-12345678-9)."
+    );
+  }
+  if (!hasValidCuit(digits)) {
+    throw new Error(
+      "El CUIT debe tener exactamente 11 dígitos numéricos válidos (ej: 20-12345678-9)."
+    );
+  }
+
+  const updated = await prisma.staffMember.update({
+    where: { id: staffMember.id },
+    data: { cuitCuil: digits },
+  });
+
+  // Si ya tenía jornadas cargadas, actualizar su CUIT automáticamente en Google Sheets
+  try {
+    const existingShifts = await prisma.staffShift.findMany({
+      where: { staffMemberId: staffMember.id },
+      select: { fecha: true },
+    });
+    if (existingShifts.length > 0) {
+      await syncMonthsFromDates(existingShifts.map((s) => s.fecha));
+    }
+  } catch (err) {
+    console.error("[updateMyStaffCuit] Error sincronizando Google Sheets:", err);
+  }
+
+  revalidatePath("/staff");
+  revalidatePath("/control-updr-admin/jornadas");
+  revalidatePath("/control-updr-admin/staff");
+
+  return { success: true, cuitCuil: updated.cuitCuil };
+}
+
 export async function createStaffShift(data: {
   fecha: string; // YYYY-MM-DD
   tipo: ShiftType;
@@ -458,6 +499,10 @@ export async function createStaffShift(data: {
   comprobanteUrl?: string;
 }) {
   const { staffMember } = await requireStaffMember();
+
+  if (!hasValidCuit(staffMember.cuitCuil)) {
+    throw new Error("Debés ingresar tu número de CUIT (11 dígitos) antes de cargar jornadas.");
+  }
 
   if (!data.fecha) throw new Error("La fecha es obligatoria");
   if (data.fecha < "2026-11-01") {

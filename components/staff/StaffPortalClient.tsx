@@ -27,14 +27,22 @@ import {
   Upload,
   Loader2,
   ChevronDown,
+  Bell,
 } from "lucide-react";
 import { StaffSector, ShiftType, ShiftStatus } from "@prisma/client";
 import {
   createStaffShift,
   deleteMyStaffShift,
   getMyStaffData,
+  updateMyStaffCuit,
   updateStaffShiftFactura,
 } from "@/lib/actions/staffActions";
+import {
+  formatCuitDisplay,
+  formatCuitInput,
+  hasValidCuit,
+  normalizeCuitDigits,
+} from "@/lib/cuit";
 
 const SECTOR_LABELS: Record<StaffSector, { label: string; icon: string; color: string }> = {
   VIDEO: { label: "Técnica de Video", icon: "📹", color: "from-blue-500/20 to-cyan-500/20 text-cyan-400 border-cyan-500/30" },
@@ -194,6 +202,47 @@ export default function StaffPortalClient({ initialData, rates }: StaffPortalPro
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
+  // Validación obligatoria de CUIT antes de habilitar acceso al panel
+  const needsCuit = !hasValidCuit(data.staffMember.cuitCuil);
+  const [cuitInput, setCuitInput] = useState("");
+  const [cuitError, setCuitError] = useState<string | null>(null);
+  const [savingCuit, setSavingCuit] = useState(false);
+
+  const handleSaveCuit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const digits = normalizeCuitDigits(cuitInput);
+    if (digits.length === 7 || digits.length === 8) {
+      setCuitError(
+        "Ingresaste tu DNI. Por favor ingresá tu CUIT completo de 11 dígitos (ej: 20-12345678-9)."
+      );
+      return;
+    }
+    if (!hasValidCuit(digits)) {
+      setCuitError(
+        "El CUIT debe tener exactamente 11 dígitos numéricos válidos (ej: 20-12345678-9)."
+      );
+      return;
+    }
+
+    setSavingCuit(true);
+    setCuitError(null);
+    try {
+      const res = await updateMyStaffCuit(digits);
+      setData((prev) => ({
+        ...prev,
+        staffMember: {
+          ...prev.staffMember,
+          cuitCuil: res.cuitCuil,
+        },
+      }));
+      setCuitInput("");
+    } catch (err: any) {
+      setCuitError(err.message || "Error al guardar tu CUIT. Intentá nuevamente.");
+    } finally {
+      setSavingCuit(false);
+    }
+  };
+
   const sortedShifts = useMemo(() => {
     return [...data.shifts].sort((a, b) => {
       const osA = (a as any).numeroOS || "ZZZZ";
@@ -209,6 +258,7 @@ export default function StaffPortalClient({ initialData, rates }: StaffPortalPro
   const isFetchingRef = useRef(false);
 
   useEffect(() => {
+    if (needsCuit) return;
     let timer: NodeJS.Timeout;
 
     const fetchSilently = async () => {
@@ -253,7 +303,7 @@ export default function StaffPortalClient({ initialData, rates }: StaffPortalPro
       window.removeEventListener("visibilitychange", handleVisibility);
       window.removeEventListener("focus", handleFocus);
     };
-  }, [selectedMonth, selectedYear, submitting]);
+  }, [selectedMonth, selectedYear, submitting, needsCuit]);
 
   // Cambio de mes
   const handleMonthChange = (newMonth: number) => {
@@ -427,6 +477,117 @@ export default function StaffPortalClient({ initialData, rates }: StaffPortalPro
 
   const sectorInfo = SECTOR_LABELS[data.staffMember.sector] || SECTOR_LABELS.OTRO;
 
+  // Bloqueo obligatorio hasta que el miembro de staff cargue su CUIT
+  if (needsCuit) {
+    const cuitDigitsCount = normalizeCuitDigits(cuitInput).length;
+    return (
+      <div className="min-h-screen bg-[#050b1a] text-white p-4 sm:p-6 md:p-10 font-sans relative overflow-hidden flex items-center justify-center">
+        {/* Luces sutiles de fondo */}
+        <div className="absolute -top-40 -left-40 w-96 h-96 bg-brand-yellow/10 rounded-full blur-[140px] pointer-events-none"></div>
+        <div className="absolute -bottom-40 -right-40 w-96 h-96 bg-blue-500/10 rounded-full blur-[140px] pointer-events-none"></div>
+
+        <div className="w-full max-w-md relative z-10 bg-gradient-to-br from-[#0b1530] via-[#091229] to-[#070e20] border border-brand-yellow/40 rounded-3xl p-6 sm:p-8 shadow-2xl shadow-brand-yellow/10 space-y-6">
+          <div className="flex flex-col items-center text-center space-y-3">
+            <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-amber-500/15 border border-amber-500/40 text-amber-300 text-[11px] font-bold uppercase tracking-wider">
+              <Bell className="w-3.5 h-3.5 animate-bounce" />
+              <span>Notificación Obligatoria</span>
+            </div>
+
+            <div className="w-14 h-14 rounded-2xl bg-brand-yellow/15 border border-brand-yellow/40 flex items-center justify-center text-brand-yellow shadow-lg shadow-brand-yellow/10">
+              <ShieldCheck className="w-7 h-7" />
+            </div>
+
+            <h1 className="text-xl sm:text-2xl font-black text-white tracking-wide">
+              Ingresá tu CUIT para continuar
+            </h1>
+
+            <p className="text-xs sm:text-sm text-neutral-300 leading-relaxed">
+              Hola <strong className="text-white">{data.staffMember.nombre}</strong>, antes de ingresar al{" "}
+              <strong className="text-brand-yellow">Panel de Staff</strong> necesitamos que cargues tu número de{" "}
+              <strong className="text-white">CUIT</strong> para completar tus datos de facturación y planillas de liquidación.
+            </p>
+          </div>
+
+          <form onSubmit={handleSaveCuit} className="space-y-4">
+            <div>
+              <div className="flex items-center justify-between mb-1.5">
+                <label
+                  htmlFor="staff-cuit-input"
+                  className="block text-xs uppercase tracking-wider font-bold text-neutral-300"
+                >
+                  Número de CUIT
+                </label>
+                <span
+                  className={`text-[11px] font-mono font-bold ${
+                    cuitDigitsCount === 11 ? "text-emerald-400" : "text-neutral-400"
+                  }`}
+                >
+                  {cuitDigitsCount} / 11 dígitos
+                </span>
+              </div>
+              <input
+                id="staff-cuit-input"
+                type="text"
+                inputMode="numeric"
+                autoComplete="off"
+                autoFocus
+                placeholder="Ej: 20-12345678-9"
+                value={cuitInput}
+                onChange={(e) => {
+                  setCuitError(null);
+                  setCuitInput(formatCuitInput(e.target.value));
+                }}
+                maxLength={13}
+                className="w-full bg-black/50 border border-white/20 rounded-xl px-4 py-3 text-white text-base font-mono font-bold tracking-wider text-center focus:outline-none focus:border-brand-yellow placeholder:text-neutral-500 placeholder:font-sans placeholder:font-normal placeholder:tracking-normal"
+                required
+              />
+              <p className="text-[11px] text-neutral-400 mt-1.5 text-center">
+                Ingresá los 11 dígitos de tu CUIT (con o sin guiones).
+              </p>
+            </div>
+
+            {cuitError && (
+              <div className="p-3 rounded-xl bg-red-500/10 border border-red-500/30 text-xs text-red-300 flex items-start gap-2">
+                <AlertCircle className="w-4 h-4 text-red-400 shrink-0 mt-0.5" />
+                <span>{cuitError}</span>
+              </div>
+            )}
+
+            <button
+              type="submit"
+              disabled={savingCuit || cuitDigitsCount !== 11}
+              className="w-full inline-flex items-center justify-center gap-2 px-5 py-3 rounded-xl bg-brand-yellow hover:bg-yellow-400 disabled:bg-brand-yellow/40 disabled:cursor-not-allowed text-black font-black text-sm transition-all shadow-lg shadow-brand-yellow/20 active:scale-[0.99]"
+            >
+              {savingCuit ? (
+                <>
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                  <span>Guardando CUIT...</span>
+                </>
+              ) : (
+                <>
+                  <CheckCircle2 className="w-4 h-4" />
+                  <span>Guardar CUIT y habilitar panel</span>
+                </>
+              )}
+            </button>
+          </form>
+
+          <div className="pt-3 border-t border-white/10 flex flex-col items-center gap-2.5 text-center">
+            <p className="text-[11px] text-neutral-400">
+              Se solicita por única vez. Al guardarlo, el panel se habilitará de inmediato y no volverás a ver este aviso.
+            </p>
+            <Link
+              href="/"
+              className="inline-flex items-center gap-1.5 text-xs text-neutral-400 hover:text-white transition-colors"
+            >
+              <span>← Volver a la web</span>
+            </Link>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="min-h-screen bg-[#050b1a] text-white p-4 sm:p-6 md:p-10 font-sans relative overflow-hidden">
       {/* Luces sutiles de fondo */}
@@ -446,6 +607,12 @@ export default function StaffPortalClient({ initialData, rates }: StaffPortalPro
                 <User className="w-3 h-3 text-neutral-400" />
                 <span>{data.staffMember.nombre} {data.staffMember.apellido}</span>
               </span>
+              {data.staffMember.cuitCuil && (
+                <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-white/5 border border-white/10 text-xs font-mono text-neutral-300">
+                  <span className="text-neutral-500 font-sans">CUIT:</span>
+                  <span>{formatCuitDisplay(data.staffMember.cuitCuil)}</span>
+                </span>
+              )}
             </div>
             <h1 className="text-2xl sm:text-4xl font-black text-white tracking-wide">
               Panel de Jornadas Extras

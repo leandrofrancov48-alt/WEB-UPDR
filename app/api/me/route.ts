@@ -1,11 +1,12 @@
 import { NextResponse } from "next/server";
 import { getSessionUser } from "@/lib/session";
 import { prisma } from "@/lib/db";
+import { hasValidCuit } from "@/lib/cuit";
 
 export async function GET() {
   const user = await getSessionUser();
   if (!user) {
-    return NextResponse.json({ user: null, isStaff: false });
+    return NextResponse.json({ user: null, isStaff: false, needsCuit: false });
   }
 
   const staff = await prisma.staffMember.findFirst({
@@ -16,7 +17,7 @@ export async function GET() {
       ],
       activo: true,
     },
-    select: { id: true, sector: true, rol: true },
+    select: { id: true, sector: true, rol: true, cuitCuil: true },
   });
 
   return NextResponse.json({
@@ -25,5 +26,6 @@ export async function GET() {
     staffSector: staff?.sector || null,
     staffRole: staff?.rol || null,
     isAdminPagos: staff?.rol === "ADMIN_PAGOS",
+    needsCuit: Boolean(staff && !hasValidCuit(staff.cuitCuil)),
   });
 }
