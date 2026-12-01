@@ -375,7 +375,16 @@ export async function getMyStaffData(options?: { mes?: number; anio?: number }) 
   const { staffMember, user, isAdminPagos } = await requireStaffMember();
 
   const now = new Date();
-  const anio = options?.anio ?? now.getFullYear();
+  const currentArYear = Math.max(
+    2026,
+    Number(
+      new Intl.DateTimeFormat("en-US", {
+        timeZone: "America/Argentina/Buenos_Aires",
+        year: "numeric",
+      }).format(now)
+    )
+  );
+  const anio = options?.anio ?? currentArYear;
   let mes = options?.mes ?? now.getMonth() + 1; // 1-12
 
   // A partir de noviembre de 2026
@@ -617,7 +626,16 @@ export async function getAdminShiftsOverview(options?: {
   const ctx = await requireStaffAdmin();
 
   const now = new Date();
-  const anio = options?.anio ?? now.getFullYear();
+  const currentArYear = Math.max(
+    2026,
+    Number(
+      new Intl.DateTimeFormat("en-US", {
+        timeZone: "America/Argentina/Buenos_Aires",
+        year: "numeric",
+      }).format(now)
+    )
+  );
+  const anio = options?.anio ?? currentArYear;
 
   const baseWhere: any = {};
 

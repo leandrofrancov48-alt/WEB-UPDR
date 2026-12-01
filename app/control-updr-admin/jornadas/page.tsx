@@ -24,8 +24,18 @@ export default async function AdminJornadasPage() {
   }
 
   try {
+    const currentArgentinaYear = Math.max(
+      2026,
+      Number(
+        new Intl.DateTimeFormat("en-US", {
+          timeZone: "America/Argentina/Buenos_Aires",
+          year: "numeric",
+        }).format(new Date())
+      )
+    );
+
     const [initialOverview, initialMembers, initialRates, initialJornadasPrevias] = await Promise.all([
-      getAdminShiftsOverview(),
+      getAdminShiftsOverview({ mes: "TODOS", anio: currentArgentinaYear }),
       getStaffMembers(),
       getStaffRates(),
       getAdminJornadasPrevias(),
@@ -38,6 +48,7 @@ export default async function AdminJornadasPage() {
         initialRates={initialRates}
         initialJornadasPrevias={initialJornadasPrevias}
         isSuperAdmin={ctx.isSuperAdmin}
+        initialYear={currentArgentinaYear}
       />
     );
   } catch (err: any) {

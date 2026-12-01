@@ -194,6 +194,7 @@ type AdminJornadasClientProps = {
   initialRates: Awaited<ReturnType<typeof getStaffRates>>;
   initialJornadasPrevias?: Awaited<ReturnType<typeof getAdminJornadasPrevias>>;
   isSuperAdmin?: boolean;
+  initialYear?: number;
 };
 
 export default function AdminJornadasClient({
@@ -202,7 +203,14 @@ export default function AdminJornadasClient({
   initialRates,
   initialJornadasPrevias,
   isSuperAdmin = true,
+  initialYear,
 }: AdminJornadasClientProps) {
+  const defaultYear = initialYear ?? Math.max(2026, new Date().getFullYear());
+  const availableYears = useMemo(
+    () => Array.from(new Set([2026, 2027, 2028, defaultYear])).sort((a, b) => a - b),
+    [defaultYear]
+  );
+
   const [activeTab, setActiveTab] = useState<"APROBACIONES" | "PREVIAS" | "STAFF" | "TARIFAS">("APROBACIONES");
   const [isPending, startTransition] = useTransition();
 
@@ -216,16 +224,13 @@ export default function AdminJornadasClient({
   });
   const [expandedPreviasUserIds, setExpandedPreviasUserIds] = useState<string[]>([]);
 
-  // Filtros de jornadas
+  // Filtros de jornadas (por defecto muestra todo el período del año actual: Período 2026, 2027, etc.)
   const [filterSector, setFilterSector] = useState<StaffSector | "TODOS">("TODOS");
   const [filterStatus, setFilterStatus] = useState<ShiftStatus | "TODOS">("TODOS");
   const [filterTipo, setFilterTipo] = useState<ShiftType | "TODOS">("TODOS");
   const [filterMemberId, setFilterMemberId] = useState<string>("TODOS");
-  const [filterMonth, setFilterMonth] = useState<number | "TODOS">(() => {
-    const curMonth = new Date().getMonth() + 1;
-    return new Date().getFullYear() <= 2026 && curMonth < 11 ? 11 : curMonth;
-  });
-  const [filterYear, setFilterYear] = useState<number>(new Date().getFullYear());
+  const [filterMonth, setFilterMonth] = useState<number | "TODOS">("TODOS");
+  const [filterYear, setFilterYear] = useState<number>(defaultYear);
   const [searchQuery, setSearchQuery] = useState("");
 
   // Modo de visualización: Solicitudes Separadas (Individuales) vs Tabla vs Consolidada por Persona
@@ -254,11 +259,8 @@ export default function AdminJornadasClient({
 
   // Modal para Exportar por Mes a Excel
   const [isExportModalOpen, setIsExportModalOpen] = useState(false);
-  const [exportMonth, setExportMonth] = useState<number | "TODOS">(() => {
-    const curMonth = new Date().getMonth() + 1;
-    return new Date().getFullYear() <= 2026 && curMonth < 11 ? 11 : curMonth;
-  });
-  const [exportYear, setExportYear] = useState<number>(new Date().getFullYear());
+  const [exportMonth, setExportMonth] = useState<number | "TODOS">("TODOS");
+  const [exportYear, setExportYear] = useState<number>(defaultYear);
   const [exportSector, setExportSector] = useState<StaffSector | "TODOS">("TODOS");
   const [exportStatus, setExportStatus] = useState<ShiftStatus | "TODOS">("TODOS");
   const [isExporting, setIsExporting] = useState(false);
@@ -1499,8 +1501,8 @@ export default function AdminJornadasClient({
                       }}
                       className="flex-1 min-w-0 bg-black/40 border border-white/15 rounded-xl px-2.5 py-2 text-xs text-white focus:outline-none focus:border-brand-yellow"
                     >
-                      <option value="TODOS">
-                        {filterYear <= 2026 ? `Período ${filterYear} (Nov - Dic)` : `Todo ${filterYear}`}
+                      <option value="TODOS" className="bg-neutral-900">
+                        {filterYear <= 2026 ? `Período ${filterYear} (Nov - Dic)` : `Período ${filterYear}`}
                       </option>
                       {getAvailableMonths(filterYear).map((m) => (
                         <option key={m.value} value={m.value} className="bg-neutral-900">
@@ -1520,7 +1522,7 @@ export default function AdminJornadasClient({
                       }}
                       className="w-20 bg-black/40 border border-white/15 rounded-xl px-2 py-2 text-xs text-white font-semibold focus:outline-none focus:border-brand-yellow"
                     >
-                      {[2026, 2027, 2028].map((y) => (
+                      {availableYears.map((y) => (
                         <option key={y} value={y} className="bg-neutral-900">
                           {y}
                         </option>
@@ -3365,8 +3367,8 @@ export default function AdminJornadasClient({
                     onChange={(e) => setExportMonth(e.target.value === "TODOS" ? "TODOS" : Number(e.target.value))}
                     className="flex-1 bg-black/40 border border-white/15 rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:border-brand-yellow font-semibold"
                   >
-                    <option value="TODOS">
-                      {exportYear <= 2026 ? `Todo el Período ${exportYear} (Nov - Dic)` : `Todo el año ${exportYear}`}
+                    <option value="TODOS" className="bg-neutral-900">
+                      {exportYear <= 2026 ? `Período ${exportYear} (Nov - Dic)` : `Período ${exportYear}`}
                     </option>
                     {getAvailableMonths(exportYear).map((m) => (
                       <option key={m.value} value={m.value} className="bg-neutral-900">
@@ -3385,7 +3387,7 @@ export default function AdminJornadasClient({
                     }}
                     className="w-24 bg-black/40 border border-white/15 rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:border-brand-yellow font-semibold"
                   >
-                    {[2026, 2027, 2028].map((y) => (
+                    {availableYears.map((y) => (
                       <option key={y} value={y} className="bg-neutral-900">
                         {y}
                       </option>
