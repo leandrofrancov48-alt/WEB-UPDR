@@ -407,6 +407,11 @@ export default function StaffPortalClient({ initialData, rates }: StaffPortalPro
       return;
     }
 
+    if (!formDescripcion.trim()) {
+      setErrorMsg("El campo Tarea Realizada es obligatorio. Por favor detallá la tarea realizada.");
+      return;
+    }
+
     if (!formComprobanteUrl) {
       setErrorMsg("La evidencia es obligatoria. Por favor adjuntá una foto, captura o PDF del presupuesto aprobado por el responsable.");
       return;
@@ -1165,17 +1170,23 @@ export default function StaffPortalClient({ initialData, rates }: StaffPortalPro
                 </div>
               </div>
 
-              {/* Observaciones */}
+              {/* Tarea Realizada */}
               <div>
-                <label className="block text-xs uppercase tracking-wider font-bold text-neutral-300 mb-1.5">
-                  Observaciones o Detalles (Opcional)
-                </label>
+                <div className="flex items-center justify-between mb-1.5">
+                  <label className="block text-xs uppercase tracking-wider font-bold text-neutral-300">
+                    Tarea Realizada
+                  </label>
+                  <span className="text-[10px] font-mono font-bold text-amber-400 bg-amber-500/10 border border-amber-500/30 px-2 py-0.5 rounded-full uppercase tracking-wider">
+                    Obligatorio
+                  </span>
+                </div>
                 <textarea
                   rows={2}
-                  placeholder="Detalles de la tarea realizada, horario especial, etc."
+                  placeholder="Describí la tarea realizada, horario especial, etc."
                   value={formDescripcion}
                   onChange={(e) => setFormDescripcion(e.target.value)}
                   className="w-full bg-black/40 border border-white/15 rounded-xl px-4 py-2 text-white text-xs focus:outline-none focus:border-brand-yellow placeholder:text-neutral-500"
+                  required
                 />
               </div>
 

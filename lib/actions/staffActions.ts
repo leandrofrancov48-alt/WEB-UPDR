@@ -512,6 +512,9 @@ export async function createStaffShift(data: {
   if (typeof data.monto !== "number" || isNaN(data.monto) || data.monto < 0) {
     throw new Error("El monto ingresado es inválido");
   }
+  if (!data.descripcion || !data.descripcion.trim()) {
+    throw new Error("El campo Tarea Realizada es obligatorio. Por favor detallá la tarea realizada.");
+  }
   if (!data.comprobanteUrl || !data.comprobanteUrl.trim()) {
     throw new Error("La evidencia es obligatoria. Por favor adjuntá una foto, captura o PDF del presupuesto aprobado por el responsable.");
   }
