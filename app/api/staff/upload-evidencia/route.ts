@@ -21,6 +21,7 @@ const ALLOWED_EXTENSIONS = new Set([
   "gif",
   "heic",
   "heif",
+  "avif",
   "pdf",
   "doc",
   "docx",
@@ -31,11 +32,14 @@ const ALLOWED_EXTENSIONS = new Set([
 const ALLOWED_MIME_TYPES = new Set([
   "image/jpeg",
   "image/jpg",
+  "image/pjpeg",
   "image/png",
+  "image/x-png",
   "image/webp",
   "image/gif",
   "image/heic",
   "image/heif",
+  "image/avif",
   "application/pdf",
   "application/msword",
   "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
@@ -69,10 +73,26 @@ export async function POST(req: Request) {
       );
     }
 
-    const ext = (file.name.split(".").pop() || "").toLowerCase().trim();
+    const hasDot = file.name.includes(".");
+    const ext = hasDot ? (file.name.split(".").pop() || "").toLowerCase().trim() : "";
     const mime = (file.type || "").toLowerCase().trim();
 
-    if (!ext || !ALLOWED_EXTENSIONS.has(ext)) {
+    // Si tiene extensión, debe estar en la lista permitida.
+    // Si un celular/galería sube una foto sin extensión en el nombre, validar por MIME explícito (no octet-stream).
+    const validByExt = hasDot && ALLOWED_EXTENSIONS.has(ext);
+    const validByMime = Boolean(mime && mime !== "application/octet-stream" && ALLOWED_MIME_TYPES.has(mime));
+
+    if (hasDot && !validByExt) {
+      return NextResponse.json(
+        {
+          error:
+            "Formato de archivo no permitido. Solo se aceptan imágenes (JPG, PNG, WEBP, GIF, HEIC), PDF, Word o Excel.",
+        },
+        { status: 400 }
+      );
+    }
+
+    if (!hasDot && !validByMime) {
       return NextResponse.json(
         {
           error:
