@@ -1119,7 +1119,20 @@ const MESES_NOMBRES = [
 export async function getAdminJornadasPrevias() {
   await requireStaffAdmin();
 
+  // Criterio de archivo en Historial (Jornadas Previas):
+  // 1) Todas las jornadas ya resueltas (APROBADO o RECHAZADO)
+  // 2) Todas las jornadas de hace 2 meses o más (archivado automático bimestral)
+  const arNow = getArgentinaDateParts();
+  const currentMonthIndex = arNow.year * 12 + arNow.month;
+  const archiveCutoff = new Date(Date.UTC(arNow.year, arNow.month - 2, 1, 0, 0, 0, 0));
+
   const allShifts = await prisma.staffShift.findMany({
+    where: {
+      OR: [
+        { status: { in: [ShiftStatus.APROBADO, ShiftStatus.RECHAZADO] } },
+        { fecha: { lt: archiveCutoff } },
+      ],
+    },
     include: {
       staffMember: {
         select: {
@@ -1149,11 +1162,15 @@ export async function getAdminJornadasPrevias() {
     anio: number;
     mes: number;
     mesNombre: string;
+    isArchivedByAge: boolean;
     totalMonto: number;
     totalAprobado: number;
     totalPendiente: number;
     totalRechazado: number;
     totalJornadas: number;
+    aprobadasCount: number;
+    rechazadasCount: number;
+    pendientesCount: number;
     userMap: Map<string, {
       staffMemberId: string;
       nombre: string;
@@ -1168,6 +1185,9 @@ export async function getAdminJornadasPrevias() {
       totalPendiente: number;
       totalRechazado: number;
       cantJornadas: number;
+      aprobadasCount: number;
+      rechazadasCount: number;
+      pendientesCount: number;
       status: ShiftStatus;
       numerosOS: string[];
       facturas: string[];
@@ -1180,6 +1200,7 @@ export async function getAdminJornadasPrevias() {
     const anio = d.getUTCFullYear();
     const mes = d.getUTCMonth() + 1;
     const key = `${anio}-${String(mes).padStart(2, "0")}`;
+    const isArchivedByAge = currentMonthIndex - (anio * 12 + mes) >= 2;
 
     if (!monthMap.has(key)) {
       monthMap.set(key, {
@@ -1187,11 +1208,15 @@ export async function getAdminJornadasPrevias() {
         anio,
         mes,
         mesNombre: MESES_NOMBRES[mes - 1] || `Mes ${mes}`,
+        isArchivedByAge,
         totalMonto: 0,
         totalAprobado: 0,
         totalPendiente: 0,
         totalRechazado: 0,
         totalJornadas: 0,
+        aprobadasCount: 0,
+        rechazadasCount: 0,
+        pendientesCount: 0,
         userMap: new Map(),
       });
     }
@@ -1199,13 +1224,20 @@ export async function getAdminJornadasPrevias() {
     const mGroup = monthMap.get(key)!;
     mGroup.totalMonto += s.monto;
     mGroup.totalJornadas += 1;
-    if (s.status === ShiftStatus.APROBADO) mGroup.totalAprobado += s.monto;
-    else if (s.status === ShiftStatus.PENDIENTE) mGroup.totalPendiente += s.monto;
-    else if (s.status === ShiftStatus.RECHAZADO) mGroup.totalRechazado += s.monto;
+    if (s.status === ShiftStatus.APROBADO) {
+      mGroup.totalAprobado += s.monto;
+      mGroup.aprobadasCount += 1;
+    } else if (s.status === ShiftStatus.PENDIENTE) {
+      mGroup.totalPendiente += s.monto;
+      mGroup.pendientesCount += 1;
+    } else if (s.status === ShiftStatus.RECHAZADO) {
+      mGroup.totalRechazado += s.monto;
+      mGroup.rechazadasCount += 1;
+    }
 
     const mem = s.staffMember;
     const dniCuit = mem.cuitCuil || (mem as any).user?.dni || "-";
-    const telefono = (mem as any).telefono || (mem as any).user?.celular || "-";
+    const telefono = (mem as any).telefono || (mem as any).user?.celular || "";
 
     if (!mGroup.userMap.has(mem.id)) {
       mGroup.userMap.set(mem.id, {
@@ -1222,6 +1254,9 @@ export async function getAdminJornadasPrevias() {
         totalPendiente: s.status === ShiftStatus.PENDIENTE ? s.monto : 0,
         totalRechazado: s.status === ShiftStatus.RECHAZADO ? s.monto : 0,
         cantJornadas: 1,
+        aprobadasCount: s.status === ShiftStatus.APROBADO ? 1 : 0,
+        rechazadasCount: s.status === ShiftStatus.RECHAZADO ? 1 : 0,
+        pendientesCount: s.status === ShiftStatus.PENDIENTE ? 1 : 0,
         status: s.status,
         numerosOS: s.numeroOS ? [s.numeroOS] : [],
         facturas: s.numeroFactura ? [s.numeroFactura] : [],
@@ -1231,9 +1266,16 @@ export async function getAdminJornadasPrevias() {
       const u = mGroup.userMap.get(mem.id)!;
       u.shifts.push(s);
       u.totalMonto += s.monto;
-      if (s.status === ShiftStatus.APROBADO) u.totalAprobado += s.monto;
-      else if (s.status === ShiftStatus.PENDIENTE) u.totalPendiente += s.monto;
-      else if (s.status === ShiftStatus.RECHAZADO) u.totalRechazado += s.monto;
+      if (s.status === ShiftStatus.APROBADO) {
+        u.totalAprobado += s.monto;
+        u.aprobadasCount += 1;
+      } else if (s.status === ShiftStatus.PENDIENTE) {
+        u.totalPendiente += s.monto;
+        u.pendientesCount += 1;
+      } else if (s.status === ShiftStatus.RECHAZADO) {
+        u.totalRechazado += s.monto;
+        u.rechazadasCount += 1;
+      }
       u.cantJornadas += 1;
       if (s.numeroOS && !u.numerosOS.includes(s.numeroOS)) {
         u.numerosOS.push(s.numeroOS);
@@ -1244,50 +1286,58 @@ export async function getAdminJornadasPrevias() {
     }
   }
 
-  const result = Array.from(monthMap.values()).map((mg) => {
-    const usuarios = Array.from(mg.userMap.values()).map((u) => {
-      const hasPending = u.shifts.some((s) => s.status === ShiftStatus.PENDIENTE);
-      const allRejected = u.shifts.every((s) => s.status === ShiftStatus.RECHAZADO);
-      let status: ShiftStatus = ShiftStatus.APROBADO;
-      if (hasPending) status = ShiftStatus.PENDIENTE;
-      else if (allRejected) status = ShiftStatus.RECHAZADO;
-      else status = ShiftStatus.APROBADO;
+  const result = Array.from(monthMap.values())
+    .sort((a, b) => b.key.localeCompare(a.key))
+    .map((mg) => {
+      const usuarios = Array.from(mg.userMap.values()).map((u) => {
+        const hasPending = u.shifts.some((s) => s.status === ShiftStatus.PENDIENTE);
+        const allRejected = u.shifts.every((s) => s.status === ShiftStatus.RECHAZADO);
+        let status: ShiftStatus = ShiftStatus.APROBADO;
+        if (hasPending) status = ShiftStatus.PENDIENTE;
+        else if (allRejected) status = ShiftStatus.RECHAZADO;
+        else status = ShiftStatus.APROBADO;
+
+        u.numerosOS.sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+
+        return {
+          ...u,
+          status,
+        };
+      });
+
+      usuarios.sort((a, b) => {
+        const osA = a.numerosOS[0] || "ZZZZ";
+        const osB = b.numerosOS[0] || "ZZZZ";
+        return osA.localeCompare(osB, undefined, { numeric: true });
+      });
+
+      for (const u of usuarios) {
+        u.shifts.sort((a, b) => {
+          const osA = a.numeroOS || "ZZZZ";
+          const osB = b.numeroOS || "ZZZZ";
+          const cmp = osA.localeCompare(osB, undefined, { numeric: true });
+          if (cmp !== 0) return cmp;
+          return new Date(b.fecha).getTime() - new Date(a.fecha).getTime();
+        });
+      }
 
       return {
-        ...u,
-        status,
+        key: mg.key,
+        anio: mg.anio,
+        mes: mg.mes,
+        mesNombre: mg.mesNombre,
+        isArchivedByAge: mg.isArchivedByAge,
+        totalMonto: mg.totalMonto,
+        totalAprobado: mg.totalAprobado,
+        totalPendiente: mg.totalPendiente,
+        totalRechazado: mg.totalRechazado,
+        totalJornadas: mg.totalJornadas,
+        aprobadasCount: mg.aprobadasCount,
+        rechazadasCount: mg.rechazadasCount,
+        pendientesCount: mg.pendientesCount,
+        usuarios,
       };
     });
-
-    usuarios.sort((a, b) => {
-      const osA = a.numerosOS[0] || "ZZZZ";
-      const osB = b.numerosOS[0] || "ZZZZ";
-      return osA.localeCompare(osB, undefined, { numeric: true });
-    });
-
-    for (const u of usuarios) {
-      u.shifts.sort((a, b) => {
-        const osA = a.numeroOS || "ZZZZ";
-        const osB = b.numeroOS || "ZZZZ";
-        const cmp = osA.localeCompare(osB, undefined, { numeric: true });
-        if (cmp !== 0) return cmp;
-        return new Date(b.fecha).getTime() - new Date(a.fecha).getTime();
-      });
-    }
-
-    return {
-      key: mg.key,
-      anio: mg.anio,
-      mes: mg.mes,
-      mesNombre: mg.mesNombre,
-      totalMonto: mg.totalMonto,
-      totalAprobado: mg.totalAprobado,
-      totalPendiente: mg.totalPendiente,
-      totalRechazado: mg.totalRechazado,
-      totalJornadas: mg.totalJornadas,
-      usuarios,
-    };
-  });
 
   return result;
 }

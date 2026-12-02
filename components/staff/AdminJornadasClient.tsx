@@ -238,6 +238,123 @@ export default function AdminJornadasClient({
     return initialJornadasPrevias && initialJornadasPrevias.length > 0 ? [initialJornadasPrevias[0].key] : [];
   });
   const [expandedPreviasUserIds, setExpandedPreviasUserIds] = useState<string[]>([]);
+  const [previasSearchQuery, setPreviasSearchQuery] = useState("");
+  const [previasFilterStatus, setPreviasFilterStatus] = useState<
+    "TODOS" | ShiftStatus | "ARCHIVADO_2M"
+  >("TODOS");
+
+  const filteredJornadasPrevias = useMemo(() => {
+    const q = previasSearchQuery
+      .toLowerCase()
+      .normalize("NFD")
+      .replace(/[\u0300-\u036f]/g, "")
+      .trim();
+
+    return jornadasPrevias
+      .filter((mg) => {
+        if (previasFilterStatus === "ARCHIVADO_2M" && !mg.isArchivedByAge) return false;
+        return true;
+      })
+      .map((mg) => {
+        const filteredUsers = mg.usuarios
+          .map((u) => {
+            const matchingShifts = u.shifts.filter((s) => {
+              if (previasFilterStatus === ShiftStatus.APROBADO && s.status !== ShiftStatus.APROBADO) {
+                return false;
+              }
+              if (previasFilterStatus === ShiftStatus.RECHAZADO && s.status !== ShiftStatus.RECHAZADO) {
+                return false;
+              }
+              if (!q) return true;
+              const haystack = [
+                u.nombre,
+                u.apellido,
+                `${u.nombre} ${u.apellido}`,
+                `${u.apellido} ${u.nombre}`,
+                u.email,
+                u.dniCuit,
+                s.titulo,
+                s.descripcion,
+                (s as any).numeroOS,
+                s.aprobadoPor,
+                s.motivoRechazo,
+              ]
+                .filter(Boolean)
+                .join(" ")
+                .toLowerCase()
+                .normalize("NFD")
+                .replace(/[\u0300-\u036f]/g, "");
+              return haystack.includes(q);
+            });
+
+            if (matchingShifts.length === 0) return null;
+
+            const totalAprobado = matchingShifts
+              .filter((s) => s.status === ShiftStatus.APROBADO)
+              .reduce((acc, s) => acc + s.monto, 0);
+            const totalRechazado = matchingShifts
+              .filter((s) => s.status === ShiftStatus.RECHAZADO)
+              .reduce((acc, s) => acc + s.monto, 0);
+            const totalPendiente = matchingShifts
+              .filter((s) => s.status === ShiftStatus.PENDIENTE)
+              .reduce((acc, s) => acc + s.monto, 0);
+
+            return {
+              ...u,
+              shifts: matchingShifts,
+              cantJornadas: matchingShifts.length,
+              aprobadasCount: matchingShifts.filter((s) => s.status === ShiftStatus.APROBADO).length,
+              rechazadasCount: matchingShifts.filter((s) => s.status === ShiftStatus.RECHAZADO).length,
+              pendientesCount: matchingShifts.filter((s) => s.status === ShiftStatus.PENDIENTE).length,
+              totalAprobado,
+              totalRechazado,
+              totalPendiente,
+              totalMonto: totalAprobado + totalRechazado + totalPendiente,
+            };
+          })
+          .filter((u): u is NonNullable<typeof u> => u !== null);
+
+        if (filteredUsers.length === 0) return null;
+
+        return {
+          ...mg,
+          usuarios: filteredUsers,
+          totalJornadas: filteredUsers.reduce((acc, u) => acc + u.cantJornadas, 0),
+          aprobadasCount: filteredUsers.reduce((acc, u) => acc + u.aprobadasCount, 0),
+          rechazadasCount: filteredUsers.reduce((acc, u) => acc + u.rechazadasCount, 0),
+          pendientesCount: filteredUsers.reduce((acc, u) => acc + u.pendientesCount, 0),
+          totalAprobado: filteredUsers.reduce((acc, u) => acc + u.totalAprobado, 0),
+          totalRechazado: filteredUsers.reduce((acc, u) => acc + u.totalRechazado, 0),
+          totalPendiente: filteredUsers.reduce((acc, u) => acc + u.totalPendiente, 0),
+          totalMonto: filteredUsers.reduce((acc, u) => acc + u.totalMonto, 0),
+        };
+      })
+      .filter((mg): mg is NonNullable<typeof mg> => mg !== null);
+  }, [jornadasPrevias, previasSearchQuery, previasFilterStatus]);
+
+  const previasSummary = useMemo(() => {
+    return jornadasPrevias.reduce(
+      (acc, mg) => {
+        acc.totalAprobado += mg.totalAprobado;
+        acc.totalRechazado += mg.totalRechazado;
+        acc.totalPendiente += mg.totalPendiente;
+        acc.totalJornadas += mg.totalJornadas;
+        acc.aprobadasCount += mg.aprobadasCount;
+        acc.rechazadasCount += mg.rechazadasCount;
+        acc.pendientesCount += mg.pendientesCount;
+        return acc;
+      },
+      {
+        totalAprobado: 0,
+        totalRechazado: 0,
+        totalPendiente: 0,
+        totalJornadas: 0,
+        aprobadasCount: 0,
+        rechazadasCount: 0,
+        pendientesCount: 0,
+      }
+    );
+  }, [jornadasPrevias]);
 
   // Filtros de jornadas (por defecto muestra todo el período del año actual: Período 2026, 2027, etc.)
   const [filterSector, setFilterSector] = useState<StaffSector | "TODOS">("TODOS");
@@ -1187,10 +1304,10 @@ export default function AdminJornadasClient({
             }`}
           >
             <FolderArchive className="w-4 h-4" />
-            <span>📁 Jornadas Previas (Historial)</span>
-            {jornadasPrevias.length > 0 && (
+            <span>Jornadas Previas (Historial)</span>
+            {previasSummary.totalJornadas > 0 && (
               <span className="px-2 py-0.5 rounded-full bg-brand-yellow/15 text-brand-yellow text-[11px] font-mono font-bold">
-                {jornadasPrevias.length}
+                {previasSummary.totalJornadas}
               </span>
             )}
           </button>
@@ -2463,94 +2580,222 @@ export default function AdminJornadasClient({
         )}
 
         {/* ======================================================== */}
-        {/* TAB PREVIAS: JORNADAS PREVIAS (HISTORIAL MES X -> USUARIO)*/}
+        {/* TAB PREVIAS: JORNADAS PREVIAS (HISTORIAL Y ARCHIVO)       */}
         {/* ======================================================== */}
         {activeTab === "PREVIAS" && (
-          <div className="space-y-6">
-            {/* Cabecera */}
-            <div className="bg-gradient-to-r from-blue-900/30 via-indigo-950/20 to-purple-900/30 border border-blue-500/30 rounded-3xl p-6 backdrop-blur-md flex flex-col md:flex-row md:items-center justify-between gap-4">
-              <div className="flex items-start gap-4">
-                <div className="w-12 h-12 rounded-2xl bg-brand-yellow/15 border border-brand-yellow/40 flex items-center justify-center text-brand-yellow shrink-0">
-                  <FolderArchive className="w-6 h-6" />
+          <div className="space-y-5">
+            {/* Cabecera limpia y clara */}
+            <div className="bg-white/[0.04] border border-white/10 rounded-3xl p-5 sm:p-6 backdrop-blur-md flex flex-col md:flex-row md:items-center justify-between gap-4">
+              <div className="flex items-start gap-3.5">
+                <div className="w-11 h-11 rounded-2xl bg-brand-yellow/15 border border-brand-yellow/35 flex items-center justify-center text-brand-yellow shrink-0">
+                  <FolderArchive className="w-5 h-5" />
                 </div>
                 <div>
-                  <div className="flex items-center gap-2">
-                    <h2 className="text-xl sm:text-2xl font-black text-white tracking-wide">
-                      Jornadas Previas
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h2 className="text-lg sm:text-xl font-black text-white tracking-wide">
+                      Historial de Jornadas
                     </h2>
                     <span className="text-[10px] uppercase font-mono px-2.5 py-0.5 rounded-full bg-brand-yellow/15 text-brand-yellow border border-brand-yellow/30 font-bold">
-                      Historial
+                      Aprobadas · Desaprobadas · +2 Meses
                     </span>
                   </div>
-                  <p className="text-xs sm:text-sm text-neutral-300 mt-1 max-w-2xl">
-                    Registro de meses cerrados y archivados. Cada mes organiza a los usuarios que trabajaron, con sus Órdenes de Servicio (N° OS), facturas asociadas y estado de liquidación.
+                  <p className="text-xs text-neutral-400 mt-1 max-w-2xl leading-relaxed">
+                    Acá se archivan automáticamente todas las jornadas ya <strong className="text-emerald-400">aprobadas</strong> o <strong className="text-red-400">desaprobadas</strong>, y cada <strong className="text-white">2 meses</strong> los períodos cerrados para consulta histórica y auditoría.
                   </p>
                 </div>
               </div>
 
-              <div className="flex items-center gap-2 self-start md:self-center shrink-0">
-                <button
-                  type="button"
-                  onClick={() => setIsExportModalOpen(true)}
-                  className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-white/10 hover:bg-white/15 text-white border border-white/20 text-xs font-bold transition-all"
-                >
-                  <FileSpreadsheet className="w-4 h-4 text-emerald-400" />
-                  <span>Exportar a Excel</span>
-                </button>
+              <button
+                type="button"
+                onClick={() => setIsExportModalOpen(true)}
+                className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-500/35 text-xs font-bold transition-all self-start md:self-center shrink-0"
+              >
+                <FileSpreadsheet className="w-4 h-4 text-emerald-400" />
+                <span>Exportar a Excel</span>
+              </button>
+            </div>
+
+            {/* KPIs Históricos */}
+            <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+              <div className="bg-emerald-500/10 border border-emerald-500/25 rounded-2xl p-4">
+                <div className="text-[11px] uppercase tracking-wider font-bold text-emerald-400">
+                  Total Aprobado
+                </div>
+                <div className="text-xl sm:text-2xl font-black text-emerald-300 mt-1 font-mono">
+                  {formatCurrency(previasSummary.totalAprobado)}
+                </div>
+                <div className="text-[11px] text-emerald-400/80 mt-0.5">
+                  {previasSummary.aprobadasCount} jornada{previasSummary.aprobadasCount === 1 ? "" : "s"}
+                </div>
+              </div>
+
+              <div className="bg-red-500/10 border border-red-500/25 rounded-2xl p-4">
+                <div className="text-[11px] uppercase tracking-wider font-bold text-red-400">
+                  Total Desaprobado
+                </div>
+                <div className="text-xl sm:text-2xl font-black text-red-300 mt-1 font-mono">
+                  {formatCurrency(previasSummary.totalRechazado)}
+                </div>
+                <div className="text-[11px] text-red-400/80 mt-0.5">
+                  {previasSummary.rechazadasCount} jornada{previasSummary.rechazadasCount === 1 ? "" : "s"}
+                </div>
+              </div>
+
+              <div className="bg-white/5 border border-white/10 rounded-2xl p-4">
+                <div className="text-[11px] uppercase tracking-wider font-bold text-neutral-400">
+                  En Historial
+                </div>
+                <div className="text-xl sm:text-2xl font-black text-white mt-1 font-mono">
+                  {previasSummary.totalJornadas}
+                </div>
+                <div className="text-[11px] text-neutral-400 mt-0.5">
+                  jornada{previasSummary.totalJornadas === 1 ? "" : "s"} archivada{previasSummary.totalJornadas === 1 ? "" : "s"}
+                </div>
+              </div>
+
+              <div className="bg-white/5 border border-white/10 rounded-2xl p-4">
+                <div className="text-[11px] uppercase tracking-wider font-bold text-neutral-400">
+                  Períodos
+                </div>
+                <div className="text-xl sm:text-2xl font-black text-white mt-1 font-mono">
+                  {jornadasPrevias.length}
+                </div>
+                <div className="text-[11px] text-neutral-400 mt-0.5">
+                  mes{jornadasPrevias.length === 1 ? "" : "es"} con registros
+                </div>
               </div>
             </div>
 
-            {/* Listado de Meses Previos */}
-            {jornadasPrevias.length === 0 ? (
+            {/* Barra de búsqueda y filtro rápido del Historial */}
+            <div className="bg-white/5 border border-white/10 rounded-2xl p-3.5 sm:p-4 flex flex-col md:flex-row md:items-center justify-between gap-3">
+              <div className="flex flex-wrap items-center gap-1.5">
+                {[
+                  { id: "TODOS" as const, label: "Todas" },
+                  { id: ShiftStatus.APROBADO, label: "Aprobadas" },
+                  { id: ShiftStatus.RECHAZADO, label: "Desaprobadas" },
+                  { id: "ARCHIVADO_2M" as const, label: "Períodos +2 meses" },
+                ].map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => setPreviasFilterStatus(opt.id)}
+                    className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition-all ${
+                      previasFilterStatus === opt.id
+                        ? "bg-brand-yellow text-black border-brand-yellow shadow-sm"
+                        : "bg-black/30 text-neutral-300 border-white/10 hover:border-white/25 hover:text-white"
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+
+              <div className="relative w-full md:w-72">
+                <input
+                  type="text"
+                  placeholder="Buscar por técnico, OS, CUIT o tarea..."
+                  value={previasSearchQuery}
+                  onChange={(e) => setPreviasSearchQuery(e.target.value)}
+                  className="w-full bg-black/40 border border-white/15 rounded-xl pl-8 pr-8 py-2 text-xs text-white placeholder:text-neutral-500 focus:outline-none focus:border-brand-yellow"
+                />
+                <Search className="w-3.5 h-3.5 text-neutral-400 absolute left-2.5 top-2.5" />
+                {previasSearchQuery && (
+                  <button
+                    type="button"
+                    onClick={() => setPreviasSearchQuery("")}
+                    className="absolute right-2.5 top-2 text-neutral-400 hover:text-white text-xs"
+                  >
+                    ✕
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {/* Listado de Meses en Historial */}
+            {filteredJornadasPrevias.length === 0 ? (
               <div className="bg-white/5 border border-dashed border-white/15 rounded-3xl p-12 text-center space-y-3">
                 <div className="w-12 h-12 rounded-2xl bg-white/5 mx-auto flex items-center justify-center text-neutral-400">
                   <FolderArchive className="w-6 h-6" />
                 </div>
-                <h3 className="text-base font-bold text-white">No hay meses previos archivados</h3>
+                <h3 className="text-base font-bold text-white">
+                  {jornadasPrevias.length === 0
+                    ? "Todavía no hay jornadas en el historial"
+                    : "No hay coincidencias con el filtro actual"}
+                </h3>
                 <p className="text-xs text-neutral-400 max-w-md mx-auto">
-                  A medida que los meses concluyan, se archivarán automáticamente en esta sección organizados por mes y por usuario.
+                  {jornadasPrevias.length === 0
+                    ? "Cuando apruebes o desapruebes jornadas en 'Aprobación de Jornadas' (o cuando pasen 2 meses de un período), aparecerán acá automáticamente."
+                    : "Probá limpiando el buscador o cambiando el filtro de estado."}
                 </p>
               </div>
             ) : (
-              <div className="space-y-6">
-                {jornadasPrevias.map((mesGroup) => {
+              <div className="space-y-4">
+                {filteredJornadasPrevias.map((mesGroup) => {
                   const isMonthExpanded = expandedPreviasMeses.includes(mesGroup.key);
+                  const allMonthUsersExpanded = mesGroup.usuarios.every((u) =>
+                    expandedPreviasUserIds.includes(`${mesGroup.key}-${u.staffMemberId}`)
+                  );
+
                   return (
                     <div
                       key={mesGroup.key}
-                      className="bg-white/5 border border-white/10 rounded-3xl overflow-hidden backdrop-blur-md shadow-xl transition-all"
+                      className="bg-white/[0.04] border border-white/10 rounded-2xl overflow-hidden backdrop-blur-md shadow-lg"
                     >
-                      {/* Cabecera del Mes (MES X) */}
-                      <div className="p-5 sm:p-6 bg-gradient-to-r from-white/[0.04] to-transparent border-b border-white/10 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-                        <div className="flex items-center gap-4">
-                          <div className="w-11 h-11 rounded-2xl bg-black/40 border border-white/15 flex items-center justify-center text-brand-yellow font-black text-sm shrink-0">
-                            <Calendar className="w-5 h-5 text-brand-yellow" />
+                      {/* Cabecera del Mes */}
+                      <div className="p-4 sm:p-5 bg-black/30 border-b border-white/10 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+                        <div className="flex items-center gap-3.5">
+                          <div className="w-10 h-10 rounded-xl bg-brand-yellow/10 border border-brand-yellow/30 flex items-center justify-center text-brand-yellow shrink-0">
+                            <Calendar className="w-5 h-5" />
                           </div>
                           <div>
-                            <div className="flex flex-wrap items-center gap-2.5">
-                              <h3 className="text-lg sm:text-xl font-black text-white tracking-wide uppercase">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <h3 className="text-base sm:text-lg font-black text-white tracking-wide uppercase">
                                 {mesGroup.mesNombre} {mesGroup.anio}
                               </h3>
-                              <span className="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-white/10 text-neutral-300 border border-white/10">
-                                👥 {mesGroup.usuarios.length} Usuario{mesGroup.usuarios.length === 1 ? "" : "s"}
-                              </span>
-                              <span className="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-white/10 text-neutral-300 border border-white/10">
-                                📋 {mesGroup.totalJornadas} Jornada{mesGroup.totalJornadas === 1 ? "" : "s"}
+                              {mesGroup.isArchivedByAge && (
+                                <span className="px-2 py-0.5 rounded-full text-[10px] font-mono font-bold bg-indigo-500/15 text-indigo-300 border border-indigo-500/30 uppercase">
+                                  Archivado (+2 meses)
+                                </span>
+                              )}
+                              <span className="text-xs text-neutral-400">
+                                {mesGroup.usuarios.length} persona{mesGroup.usuarios.length === 1 ? "" : "s"} · {mesGroup.totalJornadas} jornada{mesGroup.totalJornadas === 1 ? "" : "s"}
                               </span>
                             </div>
-                            <div className="flex flex-wrap items-center gap-3 text-xs text-neutral-400 mt-1">
-                              <span>Total liquidado: <strong className="text-white font-bold">{formatCurrency(mesGroup.totalMonto)}</strong></span>
-                              {mesGroup.totalAprobado > 0 && (
-                                <span className="text-emerald-400 font-semibold">• Aprobado: {formatCurrency(mesGroup.totalAprobado)}</span>
+                            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs mt-1">
+                              <span className="text-emerald-400 font-semibold">
+                                Aprobado: {formatCurrency(mesGroup.totalAprobado)} ({mesGroup.aprobadasCount})
+                              </span>
+                              {mesGroup.rechazadasCount > 0 && (
+                                <span className="text-red-400 font-semibold">
+                                  • Desaprobado: {formatCurrency(mesGroup.totalRechazado)} ({mesGroup.rechazadasCount})
+                                </span>
                               )}
-                              {mesGroup.totalPendiente > 0 && (
-                                <span className="text-amber-400 font-semibold">• Pendiente: {formatCurrency(mesGroup.totalPendiente)}</span>
+                              {mesGroup.pendientesCount > 0 && (
+                                <span className="text-amber-400 font-semibold">
+                                  • Sin resolver (+2m): {formatCurrency(mesGroup.totalPendiente)} ({mesGroup.pendientesCount})
+                                </span>
                               )}
                             </div>
                           </div>
                         </div>
 
-                        <div className="flex items-center gap-2.5 self-end lg:self-center">
+                        <div className="flex flex-wrap items-center gap-2 self-end lg:self-center">
+                          {isMonthExpanded && mesGroup.usuarios.length > 0 && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const keys = mesGroup.usuarios.map((u) => `${mesGroup.key}-${u.staffMemberId}`);
+                                if (allMonthUsersExpanded) {
+                                  setExpandedPreviasUserIds((prev) => prev.filter((k) => !keys.includes(k)));
+                                } else {
+                                  setExpandedPreviasUserIds((prev) => Array.from(new Set([...prev, ...keys])));
+                                }
+                              }}
+                              className="px-3 py-1.5 rounded-xl bg-white/5 hover:bg-white/10 text-neutral-300 hover:text-white border border-white/10 text-xs font-semibold transition-colors"
+                            >
+                              {allMonthUsersExpanded ? "Contraer detalle" : "Expandir todos"}
+                            </button>
+                          )}
                           <button
                             type="button"
                             onClick={() => {
@@ -2574,7 +2819,7 @@ export default function AdminJornadasClient({
                             }}
                             className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-brand-yellow/10 hover:bg-brand-yellow/20 text-brand-yellow border border-brand-yellow/30 text-xs font-bold transition-colors"
                           >
-                            <span>{isMonthExpanded ? "Contraer" : "Ver Usuarios"}</span>
+                            <span>{isMonthExpanded ? "Ocultar" : "Ver Mes"}</span>
                             {isMonthExpanded ? (
                               <ChevronUp className="w-4 h-4" />
                             ) : (
@@ -2584,209 +2829,250 @@ export default function AdminJornadasClient({
                         </div>
                       </div>
 
-                      {/* Lista de Usuarios dentro de MES X */}
+                      {/* Lista compacta de personas del mes */}
                       {isMonthExpanded && (
-                        <div className="p-4 sm:p-6 space-y-4 bg-black/20">
+                        <div className="divide-y divide-white/10">
                           {mesGroup.usuarios.map((u) => {
-                            const isUserExpanded = expandedPreviasUserIds.includes(`${mesGroup.key}-${u.staffMemberId}`);
+                            const userKey = `${mesGroup.key}-${u.staffMemberId}`;
+                            const isUserExpanded = expandedPreviasUserIds.includes(userKey);
                             const secInfo = SECTORS.find((s) => s.value === u.sector);
-                            const hasPending = u.shifts.some((s) => s.status === ShiftStatus.PENDIENTE);
 
                             return (
-                              <div
-                                key={u.staffMemberId}
-                                className="bg-black/40 border border-white/10 rounded-2xl p-4 sm:p-5 space-y-4 hover:border-white/20 transition-all"
-                              >
-                                {/* Header del Usuario */}
-                                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-white/10">
-                                  <div className="flex items-center gap-3">
-                                    <span className="w-9 h-9 rounded-xl bg-white/5 border border-white/10 flex items-center justify-center text-base shrink-0">
-                                      {secInfo?.icon || "⚡"}
-                                    </span>
-                                    <div>
-                                      <div className="flex flex-wrap items-center gap-2">
-                                        <h4 className="text-base sm:text-lg font-black text-white">
-                                          {u.nombre} {u.apellido}
-                                        </h4>
-                                        <span className="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-brand-yellow/10 text-brand-yellow border border-brand-yellow/30">
-                                          {secInfo?.label || u.sector}
+                              <div key={u.staffMemberId} className="bg-black/20">
+                                {/* Fila resumen de persona (clickeable para desplegar tabla) */}
+                                <div
+                                  onClick={() =>
+                                    setExpandedPreviasUserIds((prev) =>
+                                      prev.includes(userKey)
+                                        ? prev.filter((k) => k !== userKey)
+                                        : [...prev, userKey]
+                                    )
+                                  }
+                                  className="p-4 sm:px-5 flex flex-col md:flex-row md:items-center justify-between gap-3 hover:bg-white/[0.03] cursor-pointer transition-colors"
+                                >
+                                  <div className="space-y-1.5 min-w-0">
+                                    <div className="flex flex-wrap items-center gap-2">
+                                      <span className="text-base">{secInfo?.icon || "⚡"}</span>
+                                      <h4 className="text-sm sm:text-base font-black text-white">
+                                        {u.nombre} {u.apellido}
+                                      </h4>
+                                      <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-white/10 text-neutral-300 border border-white/10">
+                                        {secInfo?.label || u.sector}
+                                      </span>
+                                      {u.aprobadasCount > 0 && (
+                                        <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
+                                          ✓ {u.aprobadasCount} aprobada{u.aprobadasCount === 1 ? "" : "s"}
                                         </span>
-                                        {u.status === ShiftStatus.APROBADO && (
-                                          <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-300 border border-emerald-500/30">
-                                            ✓ APROBADA
-                                          </span>
-                                        )}
-                                        {u.status === ShiftStatus.PENDIENTE && (
-                                          <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-amber-500/10 text-amber-300 border border-amber-500/30">
-                                            ⏳ PENDIENTE
-                                          </span>
-                                        )}
-                                        {u.status === ShiftStatus.RECHAZADO && (
-                                          <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-red-500/10 text-red-300 border border-red-500/30">
-                                            ✗ RECHAZADA
-                                          </span>
-                                        )}
+                                      )}
+                                      {u.rechazadasCount > 0 && (
+                                        <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-red-500/15 text-red-300 border border-red-500/30">
+                                          ✗ {u.rechazadasCount} desaprobada{u.rechazadasCount === 1 ? "" : "s"}
+                                        </span>
+                                      )}
+                                      {u.pendientesCount > 0 && (
+                                        <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-300 border border-amber-500/30">
+                                          ⏳ {u.pendientesCount} sin resolver
+                                        </span>
+                                      )}
+                                    </div>
+
+                                    {/* Datos esenciales en una sola línea limpia */}
+                                    <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-neutral-400">
+                                      <span>
+                                        CUIT:{" "}
+                                        <strong className="text-brand-yellow font-mono">
+                                          {u.dniCuit}
+                                        </strong>
+                                      </span>
+                                      <span className="truncate">{u.email}</span>
+                                      {u.telefono && (
+                                        <span className="font-mono text-neutral-300">{u.telefono}</span>
+                                      )}
+                                      {u.cbuAlias && (
+                                        <span className="font-mono text-neutral-300">
+                                          CBU/Alias: {u.cbuAlias}
+                                        </span>
+                                      )}
+                                    </div>
+                                  </div>
+
+                                  <div className="flex items-center justify-between md:justify-end gap-4 shrink-0">
+                                    <div className="text-left md:text-right">
+                                      <div className="text-[10px] uppercase tracking-wider text-neutral-400 font-bold">
+                                        {u.totalAprobado > 0 ? "Aprobado a Pagar" : "Total Desaprobado"}
                                       </div>
-                                    </div>
-                                  </div>
-
-                                  <div className="text-right">
-                                    <span className="text-[10px] uppercase font-bold text-neutral-400 block">Total Liquidado</span>
-                                    <span className="text-xl sm:text-2xl font-black text-white">{formatCurrency(u.totalMonto)}</span>
-                                  </div>
-                                </div>
-
-                                {/* Grilla de Datos Solicitada: NOMBRE, APELLIDO, DNI o CUIT, NUM TELÉFONO, CORREO ELECTRÓNICO, N° OS, FACTURA */}
-                                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 text-xs bg-white/[0.02] p-3.5 rounded-xl border border-white/5">
-                                  <div>
-                                    <span className="text-[10px] uppercase font-bold text-neutral-400 block">NOMBRE:</span>
-                                    <span className="text-white font-semibold text-sm">{u.nombre}</span>
-                                  </div>
-                                  <div>
-                                    <span className="text-[10px] uppercase font-bold text-neutral-400 block">APELLIDO:</span>
-                                    <span className="text-white font-semibold text-sm">{u.apellido}</span>
-                                  </div>
-                                  <div>
-                                    <span className="text-[10px] uppercase font-bold text-neutral-400 block">DNI o CUIT:</span>
-                                    <span className="text-brand-yellow font-mono font-semibold">{u.dniCuit}</span>
-                                  </div>
-                                  <div>
-                                    <span className="text-[10px] uppercase font-bold text-neutral-400 block">NUM TELÉFONO:</span>
-                                    <span className="text-emerald-400 font-mono font-semibold flex items-center gap-1">
-                                      <Phone className="w-3 h-3 text-neutral-400" />
-                                      <span>{u.telefono}</span>
-                                    </span>
-                                  </div>
-                                  <div>
-                                    <span className="text-[10px] uppercase font-bold text-neutral-400 block">CORREO ELECTRÓNICO:</span>
-                                    <span className="text-neutral-200 font-mono flex items-center gap-1 truncate">
-                                      <Mail className="w-3 h-3 text-neutral-400 shrink-0" />
-                                      <span>{u.email}</span>
-                                    </span>
-                                  </div>
-                                  <div>
-                                    <span className="text-[10px] uppercase font-bold text-neutral-400 block">N° ORDEN DE SERVICIO (OS):</span>
-                                    <span className="text-brand-yellow font-mono font-bold">
-                                      {u.numerosOS.length > 0 ? u.numerosOS.join(", ") : "OS Asignada"}
-                                    </span>
-                                  </div>
-                                  {u.cbuAlias && (
-                                    <div className="sm:col-span-2">
-                                      <span className="text-[10px] uppercase font-bold text-neutral-400 block">CBU / ALIAS:</span>
-                                      <span className="text-neutral-300 font-mono">{u.cbuAlias}</span>
-                                    </div>
-                                  )}
-                                </div>
-
-                                {/* Toggle Desglose de Jornadas y Botones */}
-                                <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      const key = `${mesGroup.key}-${u.staffMemberId}`;
-                                      setExpandedPreviasUserIds((prev) =>
-                                        prev.includes(key) ? prev.filter((k) => k !== key) : [...prev, key]
-                                      );
-                                    }}
-                                    className="text-xs text-neutral-300 hover:text-brand-yellow font-semibold flex items-center gap-1.5 transition-colors"
-                                  >
-                                    <FileText className="w-3.5 h-3.5 text-brand-yellow" />
-                                    <span>
-                                      {isUserExpanded ? "Ocultar detalle de jornadas" : `Ver detalle de ${u.cantJornadas} jornada(s)`}
-                                    </span>
-                                    {isUserExpanded ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
-                                  </button>
-
-                                  {hasPending && (
-                                    <div className="flex items-center gap-2">
-                                      <button
-                                        type="button"
-                                        onClick={() => handleApproveSolicitud(u.shifts.filter(s => s.status === ShiftStatus.PENDIENTE).map(s => s.id), `${u.nombre} ${u.apellido}`)}
-                                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-black text-xs font-bold transition-all shadow-md"
-                                      >
-                                        <CheckCircle2 className="w-3.5 h-3.5 stroke-[3]" />
-                                        <span>Aprobar OS Pendiente</span>
-                                      </button>
-                                      <button
-                                        type="button"
-                                        onClick={() => handleOpenRejectModal(u.shifts.filter(s => s.status === ShiftStatus.PENDIENTE).map(s => s.id))}
-                                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-red-500/10 hover:bg-red-500/20 text-red-300 border border-red-500/30 text-xs font-bold transition-all"
-                                      >
-                                        <XCircle className="w-3.5 h-3.5" />
-                                        <span>Desaprobar</span>
-                                      </button>
-                                    </div>
-                                  )}
-                                  <button
-                                    type="button"
-                                    onClick={() => handleDeleteSolicitud(u.shifts.map(s => s.id), `${u.nombre} ${u.apellido}`)}
-                                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-purple-500/15 hover:bg-purple-500/25 text-purple-300 hover:text-purple-200 border border-purple-500/35 text-xs font-bold transition-all"
-                                    title="Borrar toda la solicitud y sus jornadas"
-                                  >
-                                    <Trash2 className="w-3.5 h-3.5 text-purple-400" />
-                                    <span>Borrar Solicitud</span>
-                                  </button>
-                                </div>
-
-                                {/* Desglose individual de jornadas si está expandido */}
-                                {isUserExpanded && (
-                                  <div className="space-y-2 pt-2 border-t border-white/10">
-                                    {u.shifts.map((s) => (
                                       <div
-                                        key={s.id}
-                                        className="p-3 rounded-xl bg-white/[0.03] border border-white/5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs"
+                                        className={`text-lg sm:text-xl font-black font-mono ${
+                                          u.totalAprobado > 0 ? "text-emerald-400" : "text-red-400"
+                                        }`}
                                       >
-                                        <div className="flex items-center gap-3">
-                                          <span className="font-mono text-neutral-400">{formatDate(s.fecha)}</span>
-                                          <span className="font-bold text-white">{s.titulo}</span>
-                                          <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-white/5 text-neutral-300">
-                                            {TIPO_LABELS[s.tipo] || s.tipo}
-                                          </span>
-                                        </div>
-                                        <div className="flex items-center gap-3 font-mono">
-                                          {(s as any).numeroOS && (
-                                            <span className="text-brand-yellow font-bold">{(s as any).numeroOS}</span>
-                                          )}
-                                          {s.comprobanteUrl && (
-                                            <button
-                                              type="button"
-                                              onClick={() =>
-                                                handleOpenEvidence({
-                                                  url: s.comprobanteUrl!,
-                                                  titulo: s.titulo,
-                                                  tecnico: `${u.apellido} ${u.nombre}`,
-                                                  fecha: s.fecha,
-                                                  monto: s.monto,
-                                                  numeroOS: (s as any).numeroOS,
-                                                  descripcion: s.descripcion,
-                                                })
-                                              }
-                                              className="inline-flex items-center gap-1 text-[11px] text-cyan-300 hover:text-cyan-200 hover:underline font-sans font-semibold cursor-pointer"
-                                            >
-                                              <Eye className="w-3 h-3" />
-                                              <span>Evidencia</span>
-                                            </button>
-                                          )}
-                                          <span className="font-black text-white">{formatCurrency(s.monto)}</span>
-                                          <span className={`px-2 py-0.5 rounded text-[10px] font-bold ${
-                                            s.status === ShiftStatus.APROBADO
-                                              ? "bg-emerald-500/10 text-emerald-400"
-                                              : s.status === ShiftStatus.RECHAZADO
-                                              ? "bg-red-500/10 text-red-400"
-                                              : "bg-amber-500/10 text-amber-400"
-                                          }`}>
-                                            {s.status}
-                                          </span>
-                                          <button
-                                            onClick={() => handleDeleteShift(s.id, s.titulo)}
-                                            title="Eliminar esta jornada definitivamente"
-                                            className="p-1 rounded-lg bg-purple-500/15 hover:bg-purple-500/25 text-purple-300 border border-purple-500/35 ml-1 transition-colors"
-                                          >
-                                            <Trash2 className="w-3.5 h-3.5 text-purple-400" />
-                                          </button>
-                                        </div>
+                                        {formatCurrency(
+                                          u.totalAprobado > 0 ? u.totalAprobado : u.totalRechazado || u.totalMonto
+                                        )}
                                       </div>
-                                    ))}
+                                    </div>
+
+                                    <div className="p-1.5 rounded-lg bg-white/5 border border-white/10 text-neutral-300">
+                                      {isUserExpanded ? (
+                                        <ChevronUp className="w-4 h-4" />
+                                      ) : (
+                                        <ChevronDown className="w-4 h-4" />
+                                      )}
+                                    </div>
+                                  </div>
+                                </div>
+
+                                {/* Tabla histórica limpia y detallada */}
+                                {isUserExpanded && (
+                                  <div className="px-4 pb-4 sm:px-5 sm:pb-5">
+                                    <div className="overflow-x-auto rounded-xl border border-white/10 bg-black/40">
+                                      <table className="w-full text-left text-xs">
+                                        <thead className="bg-white/[0.04] border-b border-white/10 text-[10px] uppercase tracking-wider text-neutral-400">
+                                          <tr>
+                                            <th className="p-2.5 pl-3.5 whitespace-nowrap">N° OS</th>
+                                            <th className="p-2.5 whitespace-nowrap">Fecha</th>
+                                            <th className="p-2.5">Motivo y Tarea Realizada</th>
+                                            <th className="p-2.5 text-right whitespace-nowrap">Monto</th>
+                                            <th className="p-2.5">Resolución</th>
+                                            <th className="p-2.5 text-center whitespace-nowrap">Evidencia</th>
+                                            <th className="p-2.5 pr-3 text-right whitespace-nowrap">Acción</th>
+                                          </tr>
+                                        </thead>
+                                        <tbody className="divide-y divide-white/5">
+                                          {u.shifts.map((s) => (
+                                            <tr key={s.id} className="hover:bg-white/[0.03] transition-colors">
+                                              <td className="p-2.5 pl-3.5 whitespace-nowrap font-mono font-bold text-brand-yellow">
+                                                {(s as any).numeroOS || "-"}
+                                              </td>
+                                              <td className="p-2.5 whitespace-nowrap font-mono text-neutral-300">
+                                                {formatDate(s.fecha)}
+                                              </td>
+                                              <td className="p-2.5 min-w-[200px]">
+                                                <div className="font-bold text-white">
+                                                  {s.titulo || TIPO_LABELS[s.tipo] || s.tipo}
+                                                </div>
+                                                {s.descripcion && (
+                                                  <div className="text-[11px] text-neutral-400 mt-0.5 leading-snug">
+                                                    {s.descripcion}
+                                                  </div>
+                                                )}
+                                              </td>
+                                              <td className="p-2.5 text-right whitespace-nowrap font-mono font-black text-white">
+                                                {formatCurrency(s.monto)}
+                                              </td>
+                                              <td className="p-2.5 min-w-[170px]">
+                                                {s.status === ShiftStatus.APROBADO && (
+                                                  <div className="space-y-0.5">
+                                                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 text-[10px] font-bold">
+                                                      <CheckCircle2 className="w-3 h-3" /> Aprobada
+                                                    </span>
+                                                    {(s.aprobadoPor || s.fechaRevision) && (
+                                                      <div className="text-[10px] text-neutral-400">
+                                                        {s.aprobadoPor ? `Por ${s.aprobadoPor}` : ""}
+                                                        {s.fechaRevision ? ` · ${formatDate(s.fechaRevision)}` : ""}
+                                                      </div>
+                                                    )}
+                                                  </div>
+                                                )}
+                                                {s.status === ShiftStatus.RECHAZADO && (
+                                                  <div className="space-y-0.5">
+                                                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-red-500/15 text-red-300 border border-red-500/30 text-[10px] font-bold">
+                                                      <XCircle className="w-3 h-3" /> Desaprobada
+                                                    </span>
+                                                    {(s.aprobadoPor || s.fechaRevision) && (
+                                                      <div className="text-[10px] text-neutral-400">
+                                                        {s.aprobadoPor ? `Por ${s.aprobadoPor}` : ""}
+                                                        {s.fechaRevision ? ` · ${formatDate(s.fechaRevision)}` : ""}
+                                                      </div>
+                                                    )}
+                                                    {s.motivoRechazo && (
+                                                      <div className="text-[10px] text-red-300/90 leading-snug">
+                                                        Motivo: {s.motivoRechazo}
+                                                      </div>
+                                                    )}
+                                                  </div>
+                                                )}
+                                                {s.status === ShiftStatus.PENDIENTE && (
+                                                  <div className="flex flex-wrap items-center gap-1.5">
+                                                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-300 border border-amber-500/30 text-[10px] font-bold">
+                                                      <Clock className="w-3 h-3" /> Sin resolver (+2m)
+                                                    </span>
+                                                    <button
+                                                      type="button"
+                                                      onClick={() => handleApprove(s.id)}
+                                                      title="Aprobar esta jornada"
+                                                      className="p-1 rounded bg-emerald-500/20 hover:bg-emerald-500/35 text-emerald-300"
+                                                    >
+                                                      <CheckCircle2 className="w-3.5 h-3.5" />
+                                                    </button>
+                                                    <button
+                                                      type="button"
+                                                      onClick={() => handleOpenRejectModal(s.id)}
+                                                      title="Desaprobar esta jornada"
+                                                      className="p-1 rounded bg-red-500/20 hover:bg-red-500/35 text-red-300"
+                                                    >
+                                                      <XCircle className="w-3.5 h-3.5" />
+                                                    </button>
+                                                  </div>
+                                                )}
+                                              </td>
+                                              <td className="p-2.5 text-center whitespace-nowrap">
+                                                {s.comprobanteUrl ? (
+                                                  <button
+                                                    type="button"
+                                                    onClick={() => {
+                                                      const evidences = u.shifts
+                                                        .filter((sh) => sh.comprobanteUrl)
+                                                        .map((sh) => ({
+                                                          shiftId: sh.id,
+                                                          url: sh.comprobanteUrl!,
+                                                          titulo: sh.titulo,
+                                                          fecha: sh.fecha,
+                                                          monto: sh.monto,
+                                                          numeroOS: (sh as any).numeroOS,
+                                                          descripcion: sh.descripcion,
+                                                        }));
+                                                      const currentIdx = Math.max(
+                                                        0,
+                                                        evidences.findIndex((e) => e.shiftId === s.id)
+                                                      );
+                                                      handleOpenEvidence({
+                                                        url: s.comprobanteUrl!,
+                                                        titulo: s.titulo,
+                                                        tecnico: `${u.apellido} ${u.nombre}`,
+                                                        sector: u.sector,
+                                                        fecha: s.fecha,
+                                                        monto: s.monto,
+                                                        numeroOS: (s as any).numeroOS,
+                                                        descripcion: s.descripcion,
+                                                        allEvidences: evidences.length > 1 ? evidences : undefined,
+                                                        currentIndex: currentIdx,
+                                                      });
+                                                    }}
+                                                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/30 text-cyan-300 text-[11px] font-bold transition-colors cursor-pointer"
+                                                  >
+                                                    <Eye className="w-3 h-3" />
+                                                    <span>Ver</span>
+                                                  </button>
+                                                ) : (
+                                                  <span className="text-neutral-600">-</span>
+                                                )}
+                                              </td>
+                                              <td className="p-2.5 pr-3 text-right whitespace-nowrap">
+                                                <button
+                                                  type="button"
+                                                  onClick={() => handleDeleteShift(s.id, s.titulo)}
+                                                  title="Eliminar registro del historial"
+                                                  className="p-1.5 rounded-lg text-neutral-500 hover:text-red-400 hover:bg-red-500/10 transition-colors"
+                                                >
+                                                  <Trash2 className="w-3.5 h-3.5" />
+                                                </button>
+                                              </td>
+                                            </tr>
+                                          ))}
+                                        </tbody>
+                                      </table>
+                                    </div>
                                   </div>
                                 )}
                               </div>
