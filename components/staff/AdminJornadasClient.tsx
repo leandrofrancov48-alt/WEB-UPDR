@@ -165,10 +165,12 @@ function getAvailableMonths(year: number) {
 }
 
 function formatCurrency(amount: number) {
+  const hasDecimals = Math.abs(amount % 1) > 1e-9;
   return new Intl.NumberFormat("es-AR", {
     style: "currency",
     currency: "ARS",
-    maximumFractionDigits: 0,
+    minimumFractionDigits: hasDecimals ? 2 : 0,
+    maximumFractionDigits: 2,
   }).format(amount);
 }
 
@@ -185,7 +187,20 @@ function formatDate(date: string | Date) {
 function isPdfUrl(url?: string | null): boolean {
   if (!url) return false;
   const clean = url.split("?")[0].toLowerCase();
-  return clean.endsWith(".pdf") || clean.includes("/pdf/") || clean.includes("resource_type=raw");
+  return clean.endsWith(".pdf") || clean.includes("/pdf/");
+}
+
+function isOfficeOrRawDocUrl(url?: string | null): boolean {
+  if (!url) return false;
+  const clean = url.split("?")[0].toLowerCase();
+  if (isPdfUrl(clean)) return false;
+  return (
+    clean.endsWith(".doc") ||
+    clean.endsWith(".docx") ||
+    clean.endsWith(".xls") ||
+    clean.endsWith(".xlsx") ||
+    clean.includes("/raw/upload/")
+  );
 }
 
 type AdminJornadasClientProps = {
@@ -281,6 +296,7 @@ export default function AdminJornadasClient({
     numeroOS?: string | null;
     descripcion?: string | null;
     allEvidences?: Array<{
+      shiftId?: string;
       url: string;
       titulo?: string | null;
       fecha?: string | Date | null;
@@ -303,6 +319,7 @@ export default function AdminJornadasClient({
     numeroOS?: string | null;
     descripcion?: string | null;
     allEvidences?: Array<{
+      shiftId?: string;
       url: string;
       titulo?: string | null;
       fecha?: string | Date | null;
@@ -485,17 +502,14 @@ export default function AdminJornadasClient({
 
     for (const sol of map.values()) {
       const hasPending = sol.shifts.some((s) => s.status === ShiftStatus.PENDIENTE);
-      const allApproved = sol.shifts.every((s) => s.status === ShiftStatus.APROBADO);
       const allRejected = sol.shifts.every((s) => s.status === ShiftStatus.RECHAZADO);
 
       if (hasPending) {
         sol.status = ShiftStatus.PENDIENTE;
-      } else if (allApproved) {
-        sol.status = ShiftStatus.APROBADO;
       } else if (allRejected) {
         sol.status = ShiftStatus.RECHAZADO;
       } else {
-        sol.status = ShiftStatus.PENDIENTE;
+        sol.status = ShiftStatus.APROBADO;
       }
     }
 
@@ -2115,6 +2129,7 @@ export default function AdminJornadasClient({
                                               const evidences = sol.shifts
                                                 .filter((shiftItem) => shiftItem.comprobanteUrl)
                                                 .map((shiftItem) => ({
+                                                  shiftId: shiftItem.id,
                                                   url: shiftItem.comprobanteUrl!,
                                                   titulo: shiftItem.titulo,
                                                   fecha: shiftItem.fecha,
@@ -2122,7 +2137,10 @@ export default function AdminJornadasClient({
                                                   numeroOS: (shiftItem as any).numeroOS,
                                                   descripcion: shiftItem.descripcion,
                                                 }));
-                                              const currentIdx = Math.max(0, evidences.findIndex((e) => e.url === s.comprobanteUrl));
+                                              const currentIdx = Math.max(
+                                                0,
+                                                evidences.findIndex((e) => e.shiftId === s.id)
+                                              );
                                               handleOpenEvidence({
                                                 url: s.comprobanteUrl!,
                                                 titulo: s.titulo,
@@ -3551,8 +3569,8 @@ export default function AdminJornadasClient({
                   </div>
                 )}
 
-                {/* Controles de Zoom y Rotación (para imágenes) */}
-                {!isPdfUrl(previewEvidence.url) && (
+                {/* Controles de Zoom y Rotación (solo para imágenes) */}
+                {!isPdfUrl(previewEvidence.url) && !isOfficeOrRawDocUrl(previewEvidence.url) && (
                   <div className="hidden sm:flex items-center gap-1 bg-black/50 border border-white/10 rounded-xl p-1">
                     <button
                       type="button"
@@ -3652,6 +3670,30 @@ export default function AdminJornadasClient({
                       <ExternalLink className="w-3 h-3" />
                     </a>
                   </div>
+                </div>
+              ) : isOfficeOrRawDocUrl(previewEvidence.url) ? (
+                <div className="w-full max-w-md mx-auto bg-neutral-950/90 border border-white/10 rounded-2xl p-8 text-center space-y-4">
+                  <div className="w-16 h-16 mx-auto rounded-2xl bg-cyan-500/15 border border-cyan-500/35 flex items-center justify-center text-cyan-400">
+                    <FileText className="w-8 h-8" />
+                  </div>
+                  <div className="space-y-1">
+                    <h4 className="text-base font-bold text-white">Documento adjunto</h4>
+                    <p className="text-xs text-neutral-400 break-all">
+                      {decodeURIComponent(previewEvidence.url.split("/").pop()?.split("?")[0] || "Archivo adjunto")}
+                    </p>
+                    <p className="text-[11px] text-neutral-500 pt-1">
+                      Los archivos de Word o Excel no tienen vista previa directa en el navegador. Podés abrirlo o descargarlo con el botón de abajo.
+                    </p>
+                  </div>
+                  <a
+                    href={previewEvidence.url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl bg-cyan-500 hover:bg-cyan-400 text-black font-bold text-xs transition-all shadow-md"
+                  >
+                    <Download className="w-4 h-4" />
+                    <span>Abrir / Descargar documento</span>
+                  </a>
                 </div>
               ) : (
                 <div className="relative w-full h-[68vh] min-h-[450px] flex items-center justify-center overflow-auto p-2 bg-neutral-950/80 rounded-2xl border border-white/5 select-none">

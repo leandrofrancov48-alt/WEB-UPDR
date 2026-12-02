@@ -7,6 +7,37 @@ import { revalidatePath } from "next/cache";
 import { syncMonthsFromDates, syncMonthShiftsToGoogleSheets } from "@/lib/google-sheets-sync";
 import { hasValidCuit, normalizeCuitDigits } from "@/lib/cuit";
 
+function getArgentinaDateParts(now = new Date()): { year: number; month: number; day: number } {
+  const parts = new Intl.DateTimeFormat("en-US", {
+    timeZone: "America/Argentina/Buenos_Aires",
+    year: "numeric",
+    month: "numeric",
+    day: "numeric",
+  }).formatToParts(now);
+  return {
+    year: Number(parts.find((p) => p.type === "year")?.value || now.getUTCFullYear()),
+    month: Number(parts.find((p) => p.type === "month")?.value || now.getUTCMonth() + 1),
+    day: Number(parts.find((p) => p.type === "day")?.value || now.getUTCDate()),
+  };
+}
+
+function parseIsoDateStrict(fechaStr: string, contextLabel = ""): Date {
+  if (!fechaStr || !/^\d{4}-\d{2}-\d{2}$/.test(fechaStr)) {
+    throw new Error(`El formato de fecha es inválido${contextLabel}.`);
+  }
+  const [year, month, day] = fechaStr.split("-").map(Number);
+  const fechaObj = new Date(Date.UTC(year, month - 1, day, 12, 0, 0));
+  if (
+    isNaN(fechaObj.getTime()) ||
+    fechaObj.getUTCFullYear() !== year ||
+    fechaObj.getUTCMonth() !== month - 1 ||
+    fechaObj.getUTCDate() !== day
+  ) {
+    throw new Error(`La fecha ingresada no es válida${contextLabel}.`);
+  }
+  return fechaObj;
+}
+
 // --- TARIFAS BASE POR DEFECTO (si no existen aún en DB) ---
 const DEFAULT_RATES: Array<{ sector: StaffSector; tipo: ShiftType; monto: number }> = [
   // Sonido
@@ -224,7 +255,10 @@ export async function updateStaffMember(
   if (cleanData.nombre) cleanData.nombre = cleanData.nombre.trim();
   if (cleanData.apellido) cleanData.apellido = cleanData.apellido.trim();
   if (cleanData.telefono !== undefined) cleanData.telefono = cleanData.telefono?.trim() || null;
-  if (cleanData.cuitCuil !== undefined) cleanData.cuitCuil = cleanData.cuitCuil?.trim() || null;
+  if (cleanData.cuitCuil !== undefined) {
+    const trimmed = cleanData.cuitCuil?.trim() || "";
+    cleanData.cuitCuil = trimmed ? normalizeCuitDigits(trimmed) || trimmed : null;
+  }
   if (cleanData.cbuAlias !== undefined) cleanData.cbuAlias = cleanData.cbuAlias?.trim() || null;
 
   const updated = await prisma.staffMember.update({
@@ -232,6 +266,20 @@ export async function updateStaffMember(
     data: cleanData,
   });
 
+  // Si tiene jornadas cargadas, reflejar cambios de perfil (CUIT, nombre, sector, CBU, etc.) en Google Sheets
+  try {
+    const memberShifts = await prisma.staffShift.findMany({
+      where: { staffMemberId: id },
+      select: { fecha: true },
+    });
+    if (memberShifts.length > 0) {
+      await syncMonthsFromDates(memberShifts.map((s) => s.fecha));
+    }
+  } catch (err) {
+    console.error("[updateStaffMember] Error sincronizando Google Sheets:", err);
+  }
+
+  revalidatePath("/control-updr-admin/staff");
   revalidatePath("/control-updr-admin/jornadas");
   revalidatePath("/staff");
   return updated;
@@ -262,9 +310,23 @@ export async function deleteStaffMember(id: string) {
     throw new Error("El miembro de staff no existe o ya fue eliminado.");
   }
 
+  // Guardar las fechas de sus jornadas antes del borrado en cascada para limpiar Google Sheets
+  const memberShifts = await prisma.staffShift.findMany({
+    where: { staffMemberId: id },
+    select: { fecha: true },
+  });
+
   await prisma.staffMember.delete({
     where: { id },
   });
+
+  if (memberShifts.length > 0) {
+    try {
+      await syncMonthsFromDates(memberShifts.map((s) => s.fecha));
+    } catch (err) {
+      console.error("[deleteStaffMember] Error sincronizando Google Sheets:", err);
+    }
+  }
 
   revalidatePath("/control-updr-admin/staff");
   revalidatePath("/control-updr-admin/jornadas");
@@ -375,27 +437,19 @@ export async function searchRegisteredUsersForStaff(query: string) {
 export async function getMyStaffData(options?: { mes?: number; anio?: number }) {
   const { staffMember, user, isAdminPagos } = await requireStaffMember();
 
-  const now = new Date();
-  const currentArYear = Math.max(
-    2026,
-    Number(
-      new Intl.DateTimeFormat("en-US", {
-        timeZone: "America/Argentina/Buenos_Aires",
-        year: "numeric",
-      }).format(now)
-    )
-  );
+  const arNow = getArgentinaDateParts();
+  const currentArYear = Math.max(2026, arNow.year);
   const anio = options?.anio ?? currentArYear;
-  let mes = options?.mes ?? now.getMonth() + 1; // 1-12
+  let mes = options?.mes ?? arNow.month; // 1-12 en horario de Argentina
 
   // A partir de noviembre de 2026
   if (anio <= 2026 && mes < 11) {
     mes = 11;
   }
 
-  // Rango de fechas para el mes seleccionado
-  const startDate = new Date(anio, mes - 1, 1);
-  const endDate = new Date(anio, mes, 0, 23, 59, 59, 999);
+  // Rango de fechas en UTC exacto (consistente con fecha almacenada a mediodía UTC)
+  const startDate = new Date(Date.UTC(anio, mes - 1, 1, 0, 0, 0, 0));
+  const endDate = new Date(Date.UTC(anio, mes, 0, 23, 59, 59, 999));
 
   const shifts = await prisma.staffShift.findMany({
     where: {
@@ -509,8 +563,8 @@ export async function createStaffShift(data: {
     throw new Error("El sistema de registro de jornadas está habilitado a partir del 1 de Noviembre de 2026.");
   }
   const tituloFinal = data.titulo?.trim() || MOTIVO_LABELS[data.tipo] || String(data.tipo);
-  if (typeof data.monto !== "number" || isNaN(data.monto) || data.monto < 0) {
-    throw new Error("El monto ingresado es inválido");
+  if (typeof data.monto !== "number" || isNaN(data.monto) || data.monto <= 0) {
+    throw new Error("El monto ingresado debe ser mayor a $0");
   }
   if (!data.descripcion || !data.descripcion.trim()) {
     throw new Error("El campo Tarea Realizada es obligatorio. Por favor detallá la tarea realizada.");
@@ -520,8 +574,7 @@ export async function createStaffShift(data: {
   }
 
   // Parsear fecha asegurando mediodía UTC para evitar desfases de zona horaria
-  const [year, month, day] = data.fecha.split("-").map(Number);
-  const fechaObj = new Date(Date.UTC(year, month - 1, day, 12, 0, 0));
+  const fechaObj = parseIsoDateStrict(data.fecha);
 
   // Generar automáticamente el N° OS individual correlativo para cada jornada/solicitud
   let numeroOS = data.numeroOS?.trim();
@@ -617,8 +670,7 @@ export async function createStaffShiftsBatch(
       );
     }
 
-    const [year, month, day] = data.fecha.split("-").map(Number);
-    const fechaObj = new Date(Date.UTC(year, month - 1, day, 12, 0, 0));
+    const fechaObj = parseIsoDateStrict(data.fecha, label);
 
     return {
       fechaObj,
@@ -781,16 +833,8 @@ export async function getAdminShiftsOverview(options?: {
 }) {
   const ctx = await requireStaffAdmin();
 
-  const now = new Date();
-  const currentArYear = Math.max(
-    2026,
-    Number(
-      new Intl.DateTimeFormat("en-US", {
-        timeZone: "America/Argentina/Buenos_Aires",
-        year: "numeric",
-      }).format(now)
-    )
-  );
+  const arNow = getArgentinaDateParts();
+  const currentArYear = Math.max(2026, arNow.year);
   const anio = options?.anio ?? currentArYear;
 
   const baseWhere: any = {};
@@ -807,16 +851,16 @@ export async function getAdminShiftsOverview(options?: {
     baseWhere.tipo = options.tipo;
   }
 
-  // Filtro por fecha / mes
+  // Filtro por fecha / mes en UTC exacto (consistente con fecha almacenada a mediodía UTC)
   if (options?.mes && options.mes !== "TODOS") {
     const mesNum = Number(options.mes);
-    const startDate = new Date(anio, mesNum - 1, 1);
-    const endDate = new Date(anio, mesNum, 0, 23, 59, 59, 999);
+    const startDate = new Date(Date.UTC(anio, mesNum - 1, 1, 0, 0, 0, 0));
+    const endDate = new Date(Date.UTC(anio, mesNum, 0, 23, 59, 59, 999));
     baseWhere.fecha = { gte: startDate, lte: endDate };
   } else if (anio) {
     const startMonth = anio <= 2026 ? 10 : 0; // Noviembre (index 10) para 2026
-    const startDate = new Date(anio, startMonth, 1);
-    const endDate = new Date(anio, 11, 31, 23, 59, 59, 999);
+    const startDate = new Date(Date.UTC(anio, startMonth, 1, 0, 0, 0, 0));
+    const endDate = new Date(Date.UTC(anio, 11, 31, 23, 59, 59, 999));
     baseWhere.fecha = { gte: startDate, lte: endDate };
   }
 
@@ -1203,12 +1247,11 @@ export async function getAdminJornadasPrevias() {
   const result = Array.from(monthMap.values()).map((mg) => {
     const usuarios = Array.from(mg.userMap.values()).map((u) => {
       const hasPending = u.shifts.some((s) => s.status === ShiftStatus.PENDIENTE);
-      const allApproved = u.shifts.every((s) => s.status === ShiftStatus.APROBADO);
       const allRejected = u.shifts.every((s) => s.status === ShiftStatus.RECHAZADO);
-      let status: ShiftStatus = ShiftStatus.PENDIENTE;
-      if (allApproved) status = ShiftStatus.APROBADO;
+      let status: ShiftStatus = ShiftStatus.APROBADO;
+      if (hasPending) status = ShiftStatus.PENDIENTE;
       else if (allRejected) status = ShiftStatus.RECHAZADO;
-      else if (hasPending) status = ShiftStatus.PENDIENTE;
+      else status = ShiftStatus.APROBADO;
 
       return {
         ...u,

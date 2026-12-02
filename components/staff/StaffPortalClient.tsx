@@ -100,10 +100,12 @@ function getAvailableMonths(year: number) {
 }
 
 function formatCurrency(amount: number) {
+  const hasDecimals = Math.abs(amount % 1) > 1e-9;
   return new Intl.NumberFormat("es-AR", {
     style: "currency",
     currency: "ARS",
-    maximumFractionDigits: 0,
+    minimumFractionDigits: hasDecimals ? 2 : 0,
+    maximumFractionDigits: 2,
   }).format(amount);
 }
 
@@ -193,7 +195,12 @@ type ShiftDraftItem = {
 };
 
 function getDefaultFecha(): string {
-  const today = new Date().toISOString().split("T")[0];
+  const today = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "America/Argentina/Buenos_Aires",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(new Date());
   return today < "2026-11-01" ? "2026-11-01" : today;
 }
 
@@ -310,7 +317,7 @@ export default function StaffPortalClient({ initialData, rates }: StaffPortalPro
   const isFetchingRef = useRef(false);
 
   useEffect(() => {
-    if (needsCuit) return;
+    if (needsCuit || isModalOpen) return;
     let timer: NodeJS.Timeout;
 
     const fetchSilently = async () => {
@@ -355,7 +362,7 @@ export default function StaffPortalClient({ initialData, rates }: StaffPortalPro
       window.removeEventListener("visibilitychange", handleVisibility);
       window.removeEventListener("focus", handleFocus);
     };
-  }, [selectedMonth, selectedYear, submitting, needsCuit]);
+  }, [selectedMonth, selectedYear, submitting, needsCuit, isModalOpen]);
 
   // Cambio de mes
   const handleMonthChange = (newMonth: number) => {
@@ -868,11 +875,13 @@ export default function StaffPortalClient({ initialData, rates }: StaffPortalPro
                 onChange={(e) => handleYearChange(Number(e.target.value))}
                 className="bg-black/40 border border-white/20 rounded-lg px-3 py-1.5 text-sm text-white font-semibold focus:outline-none focus:border-brand-yellow"
               >
-                {[2026, 2027, 2028].map((y) => (
-                  <option key={y} value={y} className="bg-neutral-900 text-white">
-                    {y}
-                  </option>
-                ))}
+                {Array.from(new Set([2026, 2027, 2028, selectedYear, Math.max(2026, initialData.anio)]))
+                  .sort((a, b) => a - b)
+                  .map((y) => (
+                    <option key={y} value={y} className="bg-neutral-900 text-white">
+                      {y}
+                    </option>
+                  ))}
               </select>
             </div>
             {isPending && (

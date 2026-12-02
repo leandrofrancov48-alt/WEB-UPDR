@@ -164,7 +164,6 @@ export default function StaffAdminClient({ initialMembers, isSuperAdmin }: Staff
         nombre: selectedUserPreview?.nombre,
         apellido: selectedUserPreview?.apellido,
         telefono: selectedUserPreview?.celular,
-        cuitCuil: selectedUserPreview?.dni,
       });
 
       setFormFeedback({
